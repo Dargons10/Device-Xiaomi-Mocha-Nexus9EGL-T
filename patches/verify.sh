@@ -25,7 +25,13 @@ BROKEN=0; RESIDUAL=0; UNREG=0; OK_REPOS=0; CHAIN_OK=0
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
 for repo in $(list_repos); do
-    if ! repo_exists "$repo"; then echo "MISSING-REPO  $repo"; continue; fi
+    if ! repo_exists "$repo"; then
+        # Un repo del registro que ya no existe en el arbol NO puede pasar como bueno:
+        # sus parches simplemente no se aplican.  Caso real: system/bt, que en A13 se
+        # llamo packages/modules/Bluetooth y los parches quedaron colgando del nombre viejo.
+        echo "MISSING-REPO  $repo  (el registro declara parches para un repo que no existe)"
+        BROKEN=$((BROKEN+1)); continue
+    fi
 
     rtmp="$TMP/$(echo "$repo" | tr '/' '_')"
     mkdir -p "$rtmp"
@@ -40,7 +46,10 @@ for repo in $(list_repos); do
         BROKEN=$((BROKEN+1)); continue
     fi
 
-    dirty=$(git -C "$tree_root/$repo" status --porcelain 2>/dev/null | awk '{print $2}' | sort -u)
+    # -uall: sin eso, 'git status --porcelain' colapsa un directorio nuevo en una sola linea
+    # ('?? power/') y el nombre no coincide con los ficheros que declara el parche -> UNREG
+    # falso.  Medido 2026-11-25 en hardware/lineage/interfaces (el parche anade power/1.0/*).
+    dirty=$(git -C "$tree_root/$repo" status --porcelain -uall 2>/dev/null | awk '{print $2}' | sort -u)
 
     # Si el repo declara un BASE, el estado de partida es ese commit (aunque parte de
     # nuestros cambios esten commiteados y parte no: el parche cumulativo cubre ambos).

@@ -1,24 +1,5 @@
-From 2d0a6820be4e600e008b5cad3a62bb64da3c2bcf Mon Sep 17 00:00:00 2001
-From: Dargons10 <jdamr2p@gmail.com>
-Date: Tue, 27 Oct 2026 22:21:56 +0100
-Subject: [PATCH] libui/libbinder: preserve the 120-byte GraphicBuffer and
- 48-byte Parcel ABI for the Tegra blobs; limit gralloc allocator probe by
- property; SurfaceFlinger compatibility shims
-
----
- libs/binder/Parcel.cpp                        |  81 ++++++++------
- libs/binder/include/binder/IInterface.h       |   9 ++
- libs/binder/include/binder/Parcel.h           |  23 ++--
- libs/gui/Surface.cpp                          |   6 +-
- libs/ui/GraphicBuffer.cpp                     | 103 +++++++++++++-----
- libs/ui/GraphicBufferAllocator.cpp            |  49 +++++++--
- libs/ui/include/ui/GraphicBuffer.h            |  91 ++++++++++------
- services/surfaceflinger/SurfaceFlinger.cpp    |   5 +
- .../surfaceflinger/main_surfaceflinger.cpp    |  32 ++++++
- 9 files changed, 289 insertions(+), 110 deletions(-)
-
 diff --git a/libs/binder/Parcel.cpp b/libs/binder/Parcel.cpp
-index 9c5466635e..5a86819837 100644
+index ed0bca28f5..90d67db799 100644
 --- a/libs/binder/Parcel.cpp
 +++ b/libs/binder/Parcel.cpp
 @@ -36,6 +36,7 @@
@@ -29,14 +10,15 @@ index 9c5466635e..5a86819837 100644
  #include <binder/Stability.h>
  #include <binder/Status.h>
  #include <binder/TextOutput.h>
-@@ -77,11 +78,27 @@ static size_t pad_size(size_t s) {
+@@ -77,11 +78,28 @@ static size_t pad_size(size_t s) {
  
  namespace android {
  
 +// mocha: newer Parcel bookkeeping lives here so that the object itself keeps the
 +// 48-byte layout that the stock 32-bit NVIDIA/Tegra clients assume.
 +struct Parcel::ParcelState {
-+    size_t mOpenAshmemSize = 0;
++    // mocha: en A13 getOpenAshmemSize() se calcula recorriendo mObjects, asi que el contador
++    // mOpenAshmemSize que traia el estado ya no se usa; no se arrastra.
 +    mutable sp<RpcSession> mSession;
 +    size_t mWorkSourceRequestHeaderPosition = 0;
 +    bool mRequestHeaderPresent = false;
@@ -59,34 +41,38 @@ index 9c5466635e..5a86819837 100644
  #endif
  
  static std::atomic<size_t> gParcelGlobalAllocCount;
-@@ -202,7 +219,7 @@ status_t Parcel::flattenBinder(const sp<IBinder>& binder)
-             status_t status = writeInt32(1); // non-null
+@@ -188,7 +206,7 @@ status_t Parcel::flattenBinder(const sp<IBinder>& binder) {
              if (status != OK) return status;
-             RpcAddress address = RpcAddress::zero();
+             uint64_t address;
+             // TODO(b/167966510): need to undo this if the Parcel is not sent
 -            status = mSession->state()->onBinderLeaving(mSession, binder, &address);
 +            status = mState->mSession->state()->onBinderLeaving(mState->mSession, binder, &address);
              if (status != OK) return status;
-             status = address.writeToParcel(this);
+             status = writeUint64(address);
              if (status != OK) return status;
-@@ -273,7 +290,7 @@ status_t Parcel::flattenBinder(const sp<IBinder>& binder)
+@@ -260,7 +278,7 @@ status_t Parcel::flattenBinder(const sp<IBinder>& binder) {
  status_t Parcel::unflattenBinder(sp<IBinder>* out) const
  {
      if (isForRpc()) {
 -        LOG_ALWAYS_FATAL_IF(mSession == nullptr, "RpcSession required to read from remote parcel");
 +        LOG_ALWAYS_FATAL_IF(mState->mSession == nullptr, "RpcSession required to read from remote parcel");
  
-         int32_t isNull;
-         status_t status = readInt32(&isNull);
-@@ -285,7 +302,7 @@ status_t Parcel::unflattenBinder(sp<IBinder>* out) const
-             auto addr = RpcAddress::zero();
-             status_t status = addr.readFromParcel(*this);
-             if (status != OK) return status;
--            binder = mSession->state()->onBinderEntering(mSession, addr);
-+            binder = mState->mSession->state()->onBinderEntering(mState->mSession, addr);
+         int32_t isPresent;
+         status_t status = readInt32(&isPresent);
+@@ -271,10 +289,10 @@ status_t Parcel::unflattenBinder(sp<IBinder>* out) const
+         if (isPresent & 1) {
+             uint64_t addr;
+             if (status_t status = readUint64(&addr); status != OK) return status;
+-            if (status_t status = mSession->state()->onBinderEntering(mSession, addr, &binder);
++            if (status_t status = mState->mSession->state()->onBinderEntering(mState->mSession, addr, &binder);
+                 status != OK)
+                 return status;
+-            if (status_t status = mSession->state()->flushExcessBinderRefs(mSession, addr, binder);
++            if (status_t status = mState->mSession->state()->flushExcessBinderRefs(mState->mSession, addr, binder);
+                 status != OK)
+                 return status;
          }
- 
-         return finishUnflattenBinder(binder, out);
-@@ -312,7 +329,7 @@ status_t Parcel::unflattenBinder(sp<IBinder>* out) const
+@@ -303,7 +321,7 @@ status_t Parcel::unflattenBinder(sp<IBinder>* out) const
  
  // ---------------------------------------------------------------------------
  
@@ -95,7 +81,7 @@ index 9c5466635e..5a86819837 100644
  {
      LOG_ALLOC("Parcel %p: constructing", this);
      initState();
-@@ -321,6 +338,8 @@ Parcel::Parcel()
+@@ -312,6 +330,8 @@ Parcel::Parcel()
  Parcel::~Parcel()
  {
      freeDataNoInit();
@@ -104,16 +90,16 @@ index 9c5466635e..5a86819837 100644
      LOG_ALLOC("Parcel %p: destroyed", this);
  }
  
-@@ -504,7 +523,7 @@ status_t Parcel::appendFrom(const Parcel *parcel, size_t offset, size_t len)
+@@ -413,7 +433,7 @@ status_t Parcel::setData(const uint8_t* buffer, size_t len)
  
-             flat_binder_object* flat
-                 = reinterpret_cast<flat_binder_object*>(mData + off);
--            acquire_object(proc, *flat, this, &mOpenAshmemSize);
-+            acquire_object(proc, *flat, this, &mState->mOpenAshmemSize);
- 
-             if (flat->hdr.type == BINDER_TYPE_FD) {
-                 // If this is a file descriptor, we need to dup it so the
-@@ -560,7 +579,7 @@ bool Parcel::hasFileDescriptors() const
+ status_t Parcel::appendFrom(const Parcel *parcel, size_t offset, size_t len)
+ {
+-    if (mSession != parcel->mSession) {
++    if (mState->mSession != parcel->mState->mSession) {
+         ALOGE("Cannot append Parcel from one context to another. They may be different formats, "
+               "and objects are specific to a context.");
+         return BAD_TYPE;
+@@ -647,7 +667,7 @@ status_t Parcel::hasFileDescriptorsInRange(size_t offset, size_t len, bool* resu
  
  void Parcel::markSensitive() const
  {
@@ -122,7 +108,7 @@ index 9c5466635e..5a86819837 100644
  }
  
  void Parcel::markForBinder(const sp<IBinder>& binder) {
-@@ -576,19 +595,19 @@ void Parcel::markForRpc(const sp<RpcSession>& session) {
+@@ -663,19 +683,19 @@ void Parcel::markForRpc(const sp<RpcSession>& session) {
                          "format must be set before data is written OR on IPC data");
  
      LOG_ALWAYS_FATAL_IF(session == nullptr, "markForRpc requires session");
@@ -147,7 +133,7 @@ index 9c5466635e..5a86819837 100644
      }
  }
  
-@@ -620,12 +639,12 @@ status_t Parcel::writeInterfaceToken(const char16_t* str, size_t len) {
+@@ -709,12 +729,12 @@ status_t Parcel::writeInterfaceToken(const char16_t* str, size_t len) {
  
  bool Parcel::replaceCallingWorkSourceUid(uid_t uid)
  {
@@ -162,7 +148,7 @@ index 9c5466635e..5a86819837 100644
      status_t err = writeInt32(uid);
      setDataPosition(initialPosition);
      return err == NO_ERROR;
-@@ -633,12 +652,12 @@ bool Parcel::replaceCallingWorkSourceUid(uid_t uid)
+@@ -722,12 +742,12 @@ bool Parcel::replaceCallingWorkSourceUid(uid_t uid)
  
  uid_t Parcel::readCallingWorkSourceUid() const
  {
@@ -177,34 +163,7 @@ index 9c5466635e..5a86819837 100644
      uid_t uid = readInt32();
      setDataPosition(initialPosition);
      return uid;
-@@ -1335,7 +1354,7 @@ restart_write:
-         // Need to write meta-data?
-         if (nullMetaData || val.binder != 0) {
-             mObjects[mObjectsSize] = mDataPos;
--            acquire_object(ProcessState::self(), val, this, &mOpenAshmemSize);
-+            acquire_object(ProcessState::self(), val, this, &mState->mOpenAshmemSize);
-             mObjectsSize++;
-         }
- 
-@@ -2212,7 +2231,7 @@ void Parcel::releaseObjects()
-         i--;
-         const flat_binder_object* flat
-             = reinterpret_cast<flat_binder_object*>(data+objects[i]);
--        release_object(proc, *flat, this, &mOpenAshmemSize);
-+        release_object(proc, *flat, this, &mState->mOpenAshmemSize);
-     }
- }
- 
-@@ -2229,7 +2248,7 @@ void Parcel::acquireObjects()
-         i--;
-         const flat_binder_object* flat
-             = reinterpret_cast<flat_binder_object*>(data+objects[i]);
--        acquire_object(proc, *flat, this, &mOpenAshmemSize);
-+        acquire_object(proc, *flat, this, &mState->mOpenAshmemSize);
-     }
- }
- 
-@@ -2253,7 +2272,7 @@ void Parcel::freeDataNoInit()
+@@ -2380,7 +2400,7 @@ void Parcel::freeDataNoInit()
              LOG_ALLOC("Parcel %p: freeing with %zu capacity", this, mDataCapacity);
              gParcelGlobalAllocSize -= mDataCapacity;
              gParcelGlobalAllocCount--;
@@ -213,7 +172,7 @@ index 9c5466635e..5a86819837 100644
                  zeroMemory(mData, mDataSize);
              }
              free(mData);
-@@ -2314,7 +2333,7 @@ status_t Parcel::restartWrite(size_t desired)
+@@ -2441,7 +2461,7 @@ status_t Parcel::restartWrite(size_t desired)
          return continueWrite(desired);
      }
  
@@ -222,16 +181,7 @@ index 9c5466635e..5a86819837 100644
      if (!data && desired > mDataCapacity) {
          mError = NO_MEMORY;
          return NO_MEMORY;
-@@ -2454,7 +2473,7 @@ status_t Parcel::continueWrite(size_t desired)
-                     // will need to rescan because we may have lopped off the only FDs
-                     mFdsKnown = false;
-                 }
--                release_object(proc, *flat, this, &mOpenAshmemSize);
-+                release_object(proc, *flat, this, &mState->mOpenAshmemSize);
-             }
- 
-             if (objectsSize == 0) {
-@@ -2476,7 +2495,7 @@ status_t Parcel::continueWrite(size_t desired)
+@@ -2603,7 +2623,7 @@ status_t Parcel::continueWrite(size_t desired)
  
          // We own the data, so we can just do a realloc().
          if (desired > mDataCapacity) {
@@ -240,7 +190,7 @@ index 9c5466635e..5a86819837 100644
              if (data) {
                  LOG_ALLOC("Parcel %p: continue from %zu to %zu capacity", this, mDataCapacity,
                          desired);
-@@ -2536,7 +2555,7 @@ void Parcel::initState()
+@@ -2663,7 +2683,7 @@ void Parcel::initState()
      mDataPos = 0;
      ALOGV("initState Setting data size of %p to %zu", this, mDataSize);
      ALOGV("initState Setting data pos of %p to %zu", this, mDataPos);
@@ -249,39 +199,42 @@ index 9c5466635e..5a86819837 100644
      mObjects = nullptr;
      mObjectsSize = 0;
      mObjectsCapacity = 0;
-@@ -2545,11 +2564,11 @@ void Parcel::initState()
+@@ -2672,10 +2692,10 @@ void Parcel::initState()
      mHasFds = false;
      mFdsKnown = true;
      mAllowFds = true;
 -    mDeallocZero = false;
 +    mState->mDeallocZero = false;
      mOwner = nullptr;
--    mOpenAshmemSize = 0;
 -    mWorkSourceRequestHeaderPosition = 0;
 -    mRequestHeaderPresent = false;
-+    mState->mOpenAshmemSize = 0;
 +    mState->mWorkSourceRequestHeaderPosition = 0;
 +    mState->mRequestHeaderPresent = false;
  
      // racing multiple init leads only to multiple identical write
      if (gMaxFds == 0) {
-@@ -2584,12 +2603,12 @@ size_t Parcel::getBlobAshmemSize() const
-     // This used to return the size of all blobs that were written to ashmem, now we're returning
-     // the ashmem currently referenced by this Parcel, which should be equivalent.
-     // TODO: Remove method once ABI can be changed.
--    return mOpenAshmemSize;
-+    return mState->mOpenAshmemSize;
+@@ -2755,4 +2775,19 @@ void Parcel::Blob::clear() {
+     mMutable = false;
  }
  
- size_t Parcel::getOpenAshmemSize() const
- {
--    return mOpenAshmemSize;
-+    return mState->mOpenAshmemSize;
- }
- 
- // --- Parcel::Blob ---
++// mocha: los clientes NVIDIA/Tegra de 2015 (libnvcpl, libnvremoteprotocol,
++// libnvaudioservice, libnvcapaudioservice, hwcomposer.tegra.so, libEGL_tegra_impl.so)
++// reservan EXACTAMENTE 48 bytes cuando montan un android::Parcel en su pila.  Si sizeof(Parcel)
++// crece, su constructor escribe fuera de su propio marco y pisa los registros guardados
++// (r4/r5/r6) de quien las llamo -> SIGSEGV en libEGL_tegra_impl+0x11d06 / +0x11dc2.
++// El estado nuevo vive en ParcelState (heap) para conservar ese tamano.  Esta guarda es la que
++// avisa si A13 (o un cherry-pick) mete un miembro nuevo: sin ella el fallo vuelve silencioso.
++// Solo ARM32: el arbol de mocha compila libbinder en 32 bits (ABILIST 32).
++#if defined(__arm__)
++static_assert(sizeof(Parcel) == 48,
++              "mocha: Parcel ha cambiado de tamano en ARM32; los blobs NVIDIA de 2015 montan "
++              "Parcel con 48 bytes y pisarian la pila de sus llamantes. Mueve el miembro nuevo "
++              "a ParcelState.");
++#endif
++
+ } // namespace android
 diff --git a/libs/binder/include/binder/IInterface.h b/libs/binder/include/binder/IInterface.h
-index ff90b30380..82786c4abd 100644
+index 706783093c..03a5cedf05 100644
 --- a/libs/binder/include/binder/IInterface.h
 +++ b/libs/binder/include/binder/IInterface.h
 @@ -297,6 +297,15 @@ constexpr const char* const kManualInterfaces[] = {
@@ -301,10 +254,10 @@ index ff90b30380..82786c4abd 100644
  };
  
 diff --git a/libs/binder/include/binder/Parcel.h b/libs/binder/include/binder/Parcel.h
-index ef8014367e..2f5faa8287 100644
+index 1b3b6f77d4..0648d78afc 100644
 --- a/libs/binder/include/binder/Parcel.h
 +++ b/libs/binder/include/binder/Parcel.h
-@@ -1125,21 +1125,23 @@ private:
+@@ -1257,22 +1257,23 @@ private:
      mutable size_t      mNextObjectHint;
      mutable bool        mObjectsSorted;
  
@@ -323,6 +276,7 @@ index ef8014367e..2f5faa8287 100644
      release_func        mOwner;
  
 -    sp<RpcSession> mSession;
+-    size_t mReserved;
 +    // mocha: stock 32-bit NVIDIA/Tegra clients (libnvcpl, libnvremoteprotocol,
 +    // libnvaudioservice, libnvcapaudioservice, ...) reserve exactly 48 bytes when
 +    // they allocate an android::Parcel on the stack. A larger Parcel makes their
@@ -337,21 +291,11 @@ index ef8014367e..2f5faa8287 100644
  
      class Blob {
      public:
-@@ -1224,9 +1226,6 @@ public:
-         inline void* data() { return mData; }
-     };
- 
--private:
--    size_t mOpenAshmemSize;
--
- public:
-     // TODO: Remove once ABI can be changed.
-     size_t getBlobAshmemSize() const;
 diff --git a/libs/gui/Surface.cpp b/libs/gui/Surface.cpp
-index 353a91d062..57a52431e2 100644
+index 4c8079265a..22e5f7e314 100644
 --- a/libs/gui/Surface.cpp
 +++ b/libs/gui/Surface.cpp
-@@ -1991,13 +1991,13 @@ int Surface::attachBuffer(ANativeWindowBuffer* buffer)
+@@ -2011,13 +2011,13 @@ int Surface::attachBuffer(ANativeWindowBuffer* buffer)
      }
  
      sp<GraphicBuffer> graphicBuffer(static_cast<GraphicBuffer*>(buffer));
@@ -785,10 +729,10 @@ index 57be686592..38d8a3cfae 100644
  
  }; // namespace android
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index d4613107f6..932a0404c3 100644
+index 96b85d1d6f..21ddf89c5b 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -403,6 +403,11 @@ SurfaceFlinger::SurfaceFlinger(Factory& factory) : SurfaceFlinger(factory, SkipI
+@@ -357,6 +357,11 @@ SurfaceFlinger::SurfaceFlinger(Factory& factory) : SurfaceFlinger(factory, SkipI
      maxGraphicsWidth = std::max(max_graphics_width(0), 0);
      maxGraphicsHeight = std::max(max_graphics_height(0), 0);
  
@@ -798,10 +742,10 @@ index d4613107f6..932a0404c3 100644
 +    mDebugDisableHWC = property_get_bool("persist.sf.force_gpu_composition", false);
 +
      hasWideColorDisplay = has_wide_color_display(false);
- 
-     // Android 12 and beyond, color management in display pipeline is turned on
+     mDefaultCompositionDataspace =
+             static_cast<ui::Dataspace>(default_composition_dataspace(Dataspace::V0_SRGB));
 diff --git a/services/surfaceflinger/main_surfaceflinger.cpp b/services/surfaceflinger/main_surfaceflinger.cpp
-index 673239dfa9..3b7bf98e2f 100644
+index ec180548e1..05152696e3 100644
 --- a/services/surfaceflinger/main_surfaceflinger.cpp
 +++ b/services/surfaceflinger/main_surfaceflinger.cpp
 @@ -20,8 +20,13 @@
@@ -850,7 +794,7 @@ index 673239dfa9..3b7bf98e2f 100644
  using namespace android;
  
  static status_t startGraphicsAllocatorService() {
-@@ -78,6 +108,8 @@ static status_t startDisplayService() {
+@@ -77,6 +107,8 @@ static void startDisplayService() {
  }
  
  int main(int, char**) {
@@ -859,6 +803,3 @@ index 673239dfa9..3b7bf98e2f 100644
      signal(SIGPIPE, SIG_IGN);
  
      hardware::configureRpcThreadpool(1 /* maxThreads */,
--- 
-2.47.3
-

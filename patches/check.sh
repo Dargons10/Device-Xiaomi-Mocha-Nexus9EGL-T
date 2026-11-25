@@ -23,7 +23,7 @@ unreg=0
 for dir in $(list_repos); do
     repo_exists "$dir" || continue
     cd "$tree_root/$dir" || continue
-    git status --porcelain 2>/dev/null | awk '{print $2}' | while read -r f; do
+    git status --porcelain -uall 2>/dev/null | awk '{print $2}' | while read -r f; do
         [ -z "$f" ] && continue
         # ? sin parche que la toque?
         touched=0
@@ -38,7 +38,7 @@ done
 unreg_lines=$(for dir in $(list_repos); do
     repo_exists "$dir" || continue
     cd "$tree_root/$dir" || continue
-    git status --porcelain 2>/dev/null | awk '{print $2}' | while read -r f; do
+    git status --porcelain -uall 2>/dev/null | awk '{print $2}' | while read -r f; do
         [ -z "$f" ] && continue
         touched=0
         for p in $(patches_of "$dir"); do

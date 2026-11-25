@@ -24,12 +24,18 @@ $(call inherit-product-if-exists, vendor/xiaomi/mocha/consolemode-blobs.mk)
 PRODUCT_PACKAGES += $(PRODUCT_PACKAGES_SHIPPING_API_LEVEL_29)
 
 # Audio
+# mocha (A13): fuera `audio.a2dp.default`. En 20.0 ese modulo vive dentro del modulo mainline
+# de Bluetooth (packages/modules/Bluetooth/system/audio_a2dp_hw) y solo es apex_available, no
+# de plataforma; kati lo rechaza con:
+#   platform_availability_check.mk:37: error: Following modules are requested to be installed.
+#   But are not available for platform ... audio.a2dp.default:packages/modules/Bluetooth/...
+# El HAL de A2DP lo aporta el APEX com.android.btservices (ya presente), que es lo que resuelve
+# el audio_policy al pedir el modulo a2dp.
 PRODUCT_PACKAGES += \
     android.hardware.audio@6.0 \
     android.hardware.audio@6.0-impl \
     android.hardware.audio.effect@6.0-impl \
     android.hardware.soundtrigger@2.0-impl \
-    audio.a2dp.default \
     audio.usb.default \
     audio.r_submix.default \
     audio.primary.tegra \
@@ -43,9 +49,10 @@ PRODUCT_PACKAGES += \
     tinyplay_mocha \
     libtinyalsa_mocha \
     tinypcminfo_mocha \
-    libtinyalsa \
-    xaplay
-	
+    libtinyalsa
+
+# mocha (A13): fuera `xaplay` del listado: el unico modulo con ese nombre en el tree es
+# `slesTest_xaplay` (test de frameworks/wilhelm), no el reproductor de arboles antiguos.
 PRODUCT_COPY_FILES += \
     frameworks/av/services/audiopolicy/config/a2dp_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/a2dp_audio_policy_configuration.xml \
     frameworks/av/services/audiopolicy/config/audio_policy_volumes.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_volumes.xml \
@@ -112,8 +119,9 @@ PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.software.sip.voip.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.software.sip.voip.xml
 
 # Configstore HAL
+# mocha (A13): solo el servicio; el alias `-impl` de configstore@1.1 ya no lo aporta nadie
+# en hardware/interfaces (0 coincidencias en el ninja del ultimo build valido).
 PRODUCT_PACKAGES += \
-    android.hardware.configstore@1.1-impl \
     android.hardware.configstore@1.1-service
 
 # Dexpreopt
@@ -132,8 +140,9 @@ PRODUCT_PACKAGES += \
     fastbootd
 
 # Filesystem management tools
-PRODUCT_PACKAGES += \
-    setup_fs
+# mocha (A13): fuera `setup_fs`. Se construia en system/extras y A13 lo elimina; el entry
+# colgando hace fallar el analisis de Soong con 'module not found'. La particion cache se
+# formatea con mke2fs (TARGET_USES_MKE2FS := true en BoardConfig), no se necesita setup_fs.
 
 # FM
 PRODUCT_PACKAGES += \
@@ -150,8 +159,6 @@ TARGET_TEGRA_VERSION := t124
 
 PRODUCT_PACKAGES += \
     android.hardware.graphics.allocator@2.0-impl \
-    android.hardware.graphics.allocator@3.0-impl \
-    android.hardware.graphics.allocator@4.0-impl \
     android.hardware.graphics.allocator@2.0-service \
     android.hardware.graphics.composer@2.1-service \
     android.hardware.graphics.mapper@2.0-impl \
@@ -164,7 +171,7 @@ PRODUCT_PACKAGES += \
     mocha_glprobe
 
 # El unico allocator con servicio/manifest de este dispositivo es @2.0 (arriba y en
-# manifest.xml:67). libui prueba primero allocator 4.x y 3.x vía IAllocator::getService(),
+# manifest.xml:67). libui prueba primero allocator 4.x y 3.x via IAllocator::getService(),
 # y hwservicemanager pierde ~1 s intentando arrancarlas como HAL lazy: ~2 s por cada
 # proceso que construye GraphicBufferAllocator. Ver el comentario en
 # frameworks/native/libs/ui/GraphicBufferAllocator.cpp (parche local).
@@ -177,11 +184,14 @@ PRODUCT_VENDOR_PROPERTIES += \
 
 
 # HIDL
+# mocha (A13): fuera las variantes `_system` de android.hidl.base@1.0 / manager@1.0. En 19.1
+# las fabricabamos nosotros en device/xiaomi/mocha/libhidl/Android.mk; en 20.0 upstream ya las
+# aporta hardware/lineage/compat (system_ext + vendor) y el modulo `..._system` no existe en
+# ningun sitio -> 'module not found'. Ademas nuestro Android.mk esta renombrado a
+# Android.mk.descartado-en-20.0 para no colisionar (ver libhidl/README.txt).
 PRODUCT_PACKAGES += \
     android.hidl.base@1.0 \
-    android.hidl.base@1.0_system \
-    android.hidl.manager@1.0 \
-    android.hidl.manager@1.0_system
+    android.hidl.manager@1.0
 
 # Binder
 PRODUCT_PACKAGES += \
@@ -219,8 +229,10 @@ PRODUCT_PACKAGES += \
 #PRODUCT_PACKAGES += vendor.lineage.livedisplay@2.0-service-nvidia
 
 # Media config
+# mocha (A13): fuera `android.hardware.media.omx@1.0-impl` (retirado upstream: ya no hay host
+# OMX que implemtemtar; ver el comentario de debug.stagefright.ccodec mas abajo). El servicio
+# si existe y se mantiene.
 PRODUCT_PACKAGES += \
-    android.hardware.media.omx@1.0-impl \
     android.hardware.media.omx@1.0-service
 
 PRODUCT_COPY_FILES += \
@@ -316,13 +328,17 @@ PRODUCT_COPY_FILES += \
 PRODUCT_CHARACTERISTICS := tablet
 
 # PHS
+# mocha (A13): el modulo de device/xiaomi/mocha/nvphs/Android.mk se llama `nvphsd.conf`
+# (LOCAL_MODULE) y su SRC es nvphsd.tn8.conf; el nombre `nvphsd.tn8.conf` no es un modulo.
 PRODUCT_PACKAGES += \
-    nvphsd.tn8.conf
+    nvphsd.conf
 
 # Power
+# mocha (A13): fuera `power.tegra`: no existe ese modulo en el tree (el HAL de energia de este
+# device es el nuestro, android.hardware.power@1.0-service.mocha en hidl/power, que enlaza
+# vendor.lineage.power@1.0 aportado por patches/hardware/lineage/interfaces).
 PRODUCT_PACKAGES += \
-    android.hardware.power@1.0-service.mocha \
-    power.tegra
+    android.hardware.power@1.0-service.mocha
 
 # Ship libprotobuf-cpp-lite-v29.so for fix _ZN6google8protobuf8internal13empty_string_E
 PRODUCT_COPY_FILES += \
@@ -332,6 +348,11 @@ PRODUCT_COPY_FILES += \
 PRODUCT_CHARACTERISTICS := tablet
 
 # Ramdisk
+# mocha (A13): fuera `init.ussrd.rc`, `ussrd.conf` y `ussr_setup`: el bloque de
+# initfiles/Android.mk que construia init.ussrd.rc esta comentado y no hay modulos para
+# ussrd.conf/ussr_setup en todo el arbol (0 coincidencias en Android.bp/Android.mk).
+# Los blobs /system/etc/ussrd.conf del volcado stock siguen instalandose por PRODUCT_COPY_FILES
+# en vendor/xiaomi/mocha/mocha-vendor.mk; lo que no existe es el daemon ni su rc.
 PRODUCT_PACKAGES += \
     fstab.tn8 \
     init.cal.rc \
@@ -343,13 +364,10 @@ PRODUCT_PACKAGES += \
     init.tn8.rc \
     init.tn8.usb.rc \
     init.tn8_common.rc \
-    init.ussrd.rc \
     power.tn8.rc \
     power.mocha.rc \
     ueventd.tn8.rc \
-    ussrd.conf \
-    init.nvgpu_shims.rc \
-    ussr_setup 
+    init.nvgpu_shims.rc
 
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/initfiles/init.renderer.sh:$(TARGET_COPY_OUT_VENDOR)/bin/init.renderer.sh
@@ -376,9 +394,9 @@ PRODUCT_PACKAGES += \
     thermalhal.tn8.xml
 
 # TimeKeep
-PRODUCT_PACKAGES += \
-    timekeep \
-    TimeKeep
+# mocha (A13): fuera `timekeep` y `TimeKeep`. A13 elimina system/extras/timekeep (no hay
+# modulo en todo el arbol). El reloj del kernel sigue sincronizandose por el propio driver
+# tegra; si algun dia hace falta, habria que traerlo como modulo propio en el DT.
 
 # Trust HAL
 PRODUCT_PACKAGES += \
@@ -405,8 +423,9 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/seccomp/mediacodec.policy:$(TARGET_COPY_OUT_VENDOR)/etc/seccomp_policy/mediacodec.policy
 
 # Widevine DRM
-PRODUCT_PACKAGES += \
-    libprotobuf_shim
+# mocha (A13): fuera `libprotobuf_shim`: no hay ningun modulo con ese nombre en el arbol.
+# El shim de protobuf que necesita el stack Widevine stock se resuelve instalando la variant
+# v29 de libprotobuf-cpp-lite (ver el PRODUCT_COPY_FILES de prebuilts/vndk/v29 mas arriba).
 
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/seccomp/mediacodec.policy:$(TARGET_COPY_OUT_VENDOR)/etc/seccomp_policy/mediacodec.policy

@@ -1,4 +1,78 @@
-# Parches de plataforma para mocha (LineageOS 19.1 / Android 12)
+# Parches de plataforma para mocha (LineageOS 20.0 / Android 13)
+
+## PORT A 20.0 (A13) — estado del registro: 25 repos / 31 parches, BROKEN=0 RESIDUAL=0 UNREG=0
+
+La cadena esta **portada y verificada contra el HEAD de las ramas `lineage-20.0`** (2026-11-25).
+Que cambio con respecto al registro 19.1 que esta arriba describe:
+
+* **Todos los ficheros `BASE` re-anclados** al commit de A13 de cada repo. Con los `BASE` de A12
+  (21 de 25 inexistentes en las ramas 20.0) `verify.sh` no podia sembrar y devolvia
+  `BROKEN=20 RESIDUAL=24` falsos. Comprueba: `cat patches/<repo>/BASE; git -C <repo> rev-parse HEAD`.
+* **`system/bt` ya no existe en A13** (la pila paso a `packages/modules/Bluetooth`, APEX
+  `com.android.btservices`). Sus dos parches se re-ubicaron en
+  `patches/packages/modules/Bluetooth/` con prefijo `system/`: `0001-a2dp-no-crear-LDAC-sin-libldacBT`
+  y `0002-no-abortar-sin-planificacion-RT` (en A13 los tres `LOG(FATAL)` estan dentro de
+  `#if defined(OS_ANDROID)`; el de `hci_layer.cc` ya no existe). El directorio viejo se retiro
+  del registro y queda en `system/bt.disabled/`.
+* **`build/make` entra en el registro** con `0001-no-usar-brotli-en-el-block-diff-OTA` (el apaño
+  estaba en el arbol sin registrar; `check.sh` no lo veia porque solo miraba los repos del registro).
+* **`lineage-sdk` se jubila** a `lineage-sdk.disabled/`: A13 ya trae la guarda nula
+  (`isSupported()` -> `mChargingControl != null` + cortocircuito en `isChargingModeSupported`).
+* **`frameworks/base` deja 6 ficheros**: biometria (`BiometricPrompt`/`PromptInfo`), MMS
+  (`MmsManager`, `IMms.aidl`, `MmsServiceBroker`) y `TelephonyPermissions`. No es una perdida:
+  A13 los trae de serie (`callingUser` en `IMms.aidl`, `enforceShellOnly`/`isShell`,
+  `mClassNameIfItIsConfirmDeviceCredentialActivity` en `PromptInfo`).
+* **`frameworks/av`**: `Camera3Device.cpp` -> `services/camera/libcameraservice/device3/hidl/HidlCamera3Device.cpp`
+  (A13 divide el dispositivo en AIDL/HIDL) y cae `media/libaudiohal/impl/DevicesFactoryHalHybrid.cpp`
+  (A13 reescribe la fabrica de HAL de audio). Se repone el macro `ALIGN32` que A13 quito de
+  `C2SoftAvcDec.h` (sin el, `use of undeclared identifier 'ALIGN32'` en 4 sitios).
+* **`system/core`**: la cadena `0001..0005` se **colapso en un cumulativo**
+  (`0001-cgroups-legacy-kernel-y-zygote-ld-preload-cumulative`, 26 hunks/6 fich) porque A13 reordeno
+  `libprocessgroup`, `task_profiles.json` (UClamp/FreezerState/cpuset) y `init.rc`; `add_root`
+  sigue aparte. La version 19.1 de la cadena queda en `system/core.disabled/`.
+* **`hardware/lineage/interfaces`**: A13 **elimino `power/`** del repo, asi que el parche pasa a ser
+  aditivo y obligatorio (lo necesitan `hidl/power/Android.bp` y `manifest.xml:182`).
+* Herramientas: `MISSING-REPO` ahora **cuenta como fallo** (antes un repo desaparecido pasaba como
+  bueno: asi es como los parches de BT quedaron invisibles), y `verify.sh`/`check.sh` usan
+  `git status --porcelain -uall` (sin `-uall` un directorio nuevo aparece colapsado como `power/`
+  y produce UNREG falsos).
+
+### Como se recupero el trabajo A13 (2026-11-25)
+
+El port A13 vivido el 24/25-nov estaba **solo en los arboles de trabajo** (nunca commiteado) y se
+perdio con un `git reset` del DT a las 2026-11-25 20:32:46; `git fsck --lost-found` no encontro
+objetos. Se reconstruyo con tres fuentes:
+
+1. Las copias `.discard-<parche>.<fecha>` que `regenerate.sh` deja en cada directorio (estan fuera
+   del registro porque no acaban en `.patch`). Las versiones `20261125-074531` de `frameworks/av`
+   (70 hunks) y `frameworks/base` (14 hunks) y la `20261124-152032` de `frameworks/native`
+   (43 hunks) **eran las adaptadas a A13 y aplican limpias**: son las que estan activas ahora.
+2. Los artefactos del ultimo build A13 valido
+   (`out/…/target_files_intermediates/lineage_mocha-target_files-eng.dargons10/`): de ahi salieron
+   `cgroups.json`, `task_profiles.json` e `init.rc` ya resueltos para A13 + 3.10.
+3. Re-port manual de lo demas (`processgroup.cpp`, `service_utils.cpp`, `dng_sdk`, `Trebuchet`,
+   `vendor/lineage`, `broadcom/wlan`, BT).
+
+**Regla para no repetir el desastre:** cada cambio de plataforma va commiteado en su repo y las
+ramas se suben. Un worktree sucio sin `git stash` es invisible para `git fsck`.
+
+### Comprobacion hecha en esta pasada (A13)
+
+* `sh patches/install.sh` -> `applied=19 ya_aplicados=12 fallos=0`.
+* `sh patches/check.sh` -> `cadenas OK=25 repos procesados=25 BROKEN=0 RESIDUAL=0 UNREG=0`.
+* `m soong_analysis` (analisis kati+soong completo): sin errores de modulos.
+* Compilacion de los modulos tocados por los parches: ver notas del arbol
+  `notes_auditoria_20.0.md` (se actualiza con el resultado).
+
+Ademas se corrigieron en el DT las secuelas del reset que el build delataba: 16 modulos inexistentes
+en `mocha.mk` (`*_system` de HIDL, `setup_fs`, `xaplay`, `timekeep`/`TimeKeep`, `power.tegra`,
+`ussr_setup`/`ussrd.conf`/`init.ussrd.rc`, `libprotobuf_shim`, `configstore@1.1-impl`,
+`allocator@3.0-impl`/`@4.0-impl`, `media.omx@1.0-impl`, `nvphsd.tn8.conf` -> `nvphsd.conf`),
+`audio.a2dp.default` (en A13 es `apex_available` del APEX de Bluetooth y kati lo rechaza en
+`platform_availability_check.mk`) y `libhidl/Android.mk` (colisiona con `hardware/lineage/compat`;
+ya estaba renombrado a `Android.mk.descartado-en-20.0` pero el reset lo habia revived).
+
+---
 
 Aplicar con `sh device/xiaomi/mocha/patches/install.sh` **antes** de compilar. Funciona
 desde cualquier directorio y la lista de repos se **deriva del propio directorio**

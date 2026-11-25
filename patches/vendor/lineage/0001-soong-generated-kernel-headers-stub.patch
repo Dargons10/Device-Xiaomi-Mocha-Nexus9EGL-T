@@ -1,5 +1,5 @@
 diff --git a/build/soong/Android.bp b/build/soong/Android.bp
-index dc07f490..a6b98167 100644
+index 2029d7ec..4a194db4 100644
 --- a/build/soong/Android.bp
 +++ b/build/soong/Android.bp
 @@ -17,39 +17,22 @@ bootstrap_go_package {
@@ -51,4 +51,4 @@ index dc07f490..a6b98167 100644
 +
  // Target platform agnostic config modules
  soong_config_module_type {
-     name: "disable_postrender_cleanup",
+     name: "aapt_version_code",

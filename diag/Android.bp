@@ -1,0 +1,13 @@
+// Caja negra de arranque para diagnosticar A13 en mocha.
+// No va en PRODUCT_PACKAGES a proposito: solo se construye con `m a13_rec`
+// y se inyecta a mano en el ramdisk de una build de diagnostico.
+cc_binary {
+    name: "a13_rec",
+    srcs: ["a13_rec.c"],
+    static_executable: true,
+    ramdisk: true,
+    vendor: false,
+    cflags: [
+        "-Wno-unused-parameter",
+    ],
+}

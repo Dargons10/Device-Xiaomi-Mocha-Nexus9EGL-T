@@ -1,8 +1,8 @@
 diff --git a/bcmdhd/wifi_hal/wifi_hal.cpp b/bcmdhd/wifi_hal/wifi_hal.cpp
-index c83c482..952b1ff 100755
+index 9a5394c..279e142 100755
 --- a/bcmdhd/wifi_hal/wifi_hal.cpp
 +++ b/bcmdhd/wifi_hal/wifi_hal.cpp
-@@ -384,6 +384,7 @@ wifi_error wifi_pre_initialize(void)
+@@ -408,6 +408,7 @@ wifi_error wifi_pre_initialize(void)
      if (socketpair(AF_UNIX, SOCK_STREAM, 0, halInfo->cleanup_socks) == -1) {
          ALOGE("Could not create cleanup sockets");
          free(halInfo);
@@ -10,7 +10,7 @@ index c83c482..952b1ff 100755
          return WIFI_ERROR_UNKNOWN;
      }
  
-@@ -391,6 +392,7 @@ wifi_error wifi_pre_initialize(void)
+@@ -415,6 +416,7 @@ wifi_error wifi_pre_initialize(void)
      if (cmd_sock == NULL) {
          ALOGE("Could not create handle");
          free(halInfo);
@@ -18,7 +18,7 @@ index c83c482..952b1ff 100755
          return WIFI_ERROR_UNKNOWN;
      }
  
-@@ -406,6 +408,7 @@ wifi_error wifi_pre_initialize(void)
+@@ -430,6 +432,7 @@ wifi_error wifi_pre_initialize(void)
          ALOGE("Could not create handle");
          nl_socket_free(cmd_sock);
          free(halInfo);
@@ -26,7 +26,7 @@ index c83c482..952b1ff 100755
          return WIFI_ERROR_UNKNOWN;
      }
  
-@@ -423,6 +426,7 @@ wifi_error wifi_pre_initialize(void)
+@@ -447,6 +450,7 @@ wifi_error wifi_pre_initialize(void)
          nl_socket_free(cmd_sock);
          nl_socket_free(event_sock);
          free(halInfo);
@@ -34,7 +34,7 @@ index c83c482..952b1ff 100755
          return WIFI_ERROR_UNKNOWN;
      }
  
-@@ -449,6 +453,7 @@ wifi_error wifi_pre_initialize(void)
+@@ -473,6 +477,7 @@ wifi_error wifi_pre_initialize(void)
          nl_socket_free(cmd_sock);
          nl_socket_free(event_sock);
          free(halInfo);
@@ -42,7 +42,7 @@ index c83c482..952b1ff 100755
          return WIFI_ERROR_UNKNOWN;
      }
  
-@@ -463,6 +468,7 @@ wifi_error wifi_pre_initialize(void)
+@@ -487,6 +492,7 @@ wifi_error wifi_pre_initialize(void)
          nl_socket_free(event_sock);
          pthread_mutex_destroy(&halInfo->cb_lock);
          free(halInfo);
@@ -50,7 +50,7 @@ index c83c482..952b1ff 100755
          return WIFI_ERROR_NOT_AVAILABLE;
      }
  
-@@ -475,6 +481,7 @@ wifi_error wifi_pre_initialize(void)
+@@ -499,6 +505,7 @@ wifi_error wifi_pre_initialize(void)
          nl_socket_free(event_sock);
          pthread_mutex_destroy(&halInfo->cb_lock);
          free(halInfo);
@@ -58,7 +58,7 @@ index c83c482..952b1ff 100755
          return WIFI_ERROR_NOT_AVAILABLE;
      }
  
-@@ -599,6 +606,7 @@ static void internal_cleaned_up_handler(wifi_handle handle)
+@@ -625,6 +632,7 @@ static void internal_cleaned_up_handler(wifi_handle handle)
      DestroyResponseLock();
      pthread_mutex_destroy(&info->cb_lock);
      free(info);
@@ -66,7 +66,7 @@ index c83c482..952b1ff 100755
  
      ALOGI("Internal cleanup completed");
  }
-@@ -617,6 +625,14 @@ void wifi_cleanup(wifi_handle handle, wifi_cleaned_up_handler handler)
+@@ -643,6 +651,14 @@ void wifi_cleanup(wifi_handle handle, wifi_cleaned_up_handler handler)
      }
  
      hal_info *info = getHalInfo(handle);
@@ -78,10 +78,10 @@ index c83c482..952b1ff 100755
 +        if (handler) handler(handle);
 +        return;
 +    }
-     char buf[64];
      wifi_error result;
  
-@@ -668,6 +684,15 @@ void wifi_cleanup(wifi_handle handle, wifi_cleaned_up_handler handler)
+     int numIfaceHandles = 0;
+@@ -696,6 +712,15 @@ void wifi_cleanup(wifi_handle handle, wifi_cleaned_up_handler handler)
          cmd_info *cmdi = &(info->cmd[bad_commands]);
          WifiCommand *cmd = cmdi->cmd;
          if (cmd != NULL) {
@@ -97,7 +97,7 @@ index c83c482..952b1ff 100755
              ALOGI("Cancelling command %p:%s", cmd, cmd->getType());
              pthread_mutex_unlock(&info->cb_lock);
              cmd->cancel();
-@@ -697,9 +722,13 @@ void wifi_cleanup(wifi_handle handle, wifi_cleaned_up_handler handler)
+@@ -722,9 +747,13 @@ void wifi_cleanup(wifi_handle handle, wifi_cleaned_up_handler handler)
  
      info->clean_up = true;
  

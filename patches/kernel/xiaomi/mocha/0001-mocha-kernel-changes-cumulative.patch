@@ -1,0 +1,491 @@
+diff --git a/arch/arm/configs/tegra12_android_defconfig b/arch/arm/configs/tegra12_android_defconfig
+index 04d9545b9f4..75fedea0b7a 100644
+--- a/arch/arm/configs/tegra12_android_defconfig
++++ b/arch/arm/configs/tegra12_android_defconfig
+@@ -9,7 +9,14 @@ CONFIG_CGROUP_FREEZER=y
+ CONFIG_CGROUP_CPUACCT=y
+ CONFIG_RESOURCE_COUNTERS=y
+ CONFIG_CGROUP_SCHED=y
+-CONFIG_RT_GROUP_SCHED=y
++# mocha A13: RT_GROUP_SCHED se APAGA para A13.  Con =y el control 'cpu' limita el ancho de banda
++# RT por cgroup y en Android 13 `droid.bluetooth` aborta al arrancar con
++# 'FATAL:btu_task.cc unable to enable real time scheduling' porque no tiene rt_runtime asignado
++# (la rama de referencia upstream lo apago por lo mismo en la cadena de 2026-09).
++# Seguimos en cgroup **v1** (cgroups.json de A13 declara blkio/cpu/cpuset/memcg), y NADA de nuestro
++# arbol escribe cpu.rt_runtime_us, asi que apagar el control RT no toca la estrategia de cgroups.
++# NO se arrastra el pack CGROUP2/BPF upstream: mezclar v1 y v2 rompe libprocessgroup al arrancar.
++# CONFIG_RT_GROUP_SCHED is not set
+ CONFIG_BLK_DEV_INITRD=y
+ # CONFIG_ELF_CORE is not set
+ CONFIG_EMBEDDED=y
+diff --git a/drivers/video/tegra/host/host1x/host1x_cdma.c b/drivers/video/tegra/host/host1x/host1x_cdma.c
+index 78fc78cbed5..b6a6ef93e5e 100644
+--- a/drivers/video/tegra/host/host1x/host1x_cdma.c
++++ b/drivers/video/tegra/host/host1x/host1x_cdma.c
+@@ -496,8 +496,16 @@ static void cdma_timeout_handler(struct work_struct *work)
+ 	}
+ 
+ 	if (nvhost_debug_force_timeout_dump ||
+-		cdma->timeout.timeout_debug_dump)
+-		nvhost_debug_dump_locked(cdma_to_dev(cdma), ch->chid);
++		cdma->timeout.timeout_debug_dump) {
++		/* mocha K-92b: un vuelco por timeout esta bien, pero encadenarlos no: cada uno
++		 * son cientos de lineas y en mocha el USB/adb se cae con ese volumen.  Limite 1
++		 * cada 10 s. */
++		static unsigned long ultimo_vuelco_timeout;
++		if (time_after(jiffies, ultimo_vuelco_timeout + msecs_to_jiffies(10000))) {
++			ultimo_vuelco_timeout = jiffies;
++			nvhost_debug_dump_locked(cdma_to_dev(cdma), ch->chid);
++		}
++	}
+ 
+ 	/* is this submit dependent with submits on other channels? */
+ 	if (cdma->timeout.allow_dependency && cdma_check_dependencies(cdma)) {
+diff --git a/drivers/video/tegra/host/host1x/host1x_syncpt.c b/drivers/video/tegra/host/host1x/host1x_syncpt.c
+index 30eb4514ebf..b6b306b204e 100644
+--- a/drivers/video/tegra/host/host1x/host1x_syncpt.c
++++ b/drivers/video/tegra/host/host1x/host1x_syncpt.c
+@@ -88,7 +88,18 @@ static void t20_syncpt_cpu_incr(struct nvhost_syncpt *sp, u32 id)
+ 		dev_err(&syncpt_to_dev(sp)->dev->dev,
+ 			"Trying to increment syncpoint id %d beyond max\n",
+ 			id);
+-		nvhost_debug_dump(syncpt_to_dev(sp));
++		/* mocha K-92b: este vuelco completo (todos los syncpoints y canales) se dispara
++		 * tambien cuando un incremento por CPU pasa del maximo, que es justo lo que hace
++		 * el rescate K-81 sobre varios jobs a la vez.  Medido el 2026-11-24: 1550 lineas
++		 * de kernel en 13 segundos, y el enlace USB/adb del mocha se cae con ese volumen.
++		 * Se acota a un vuelco cada 10 s; el dev_err de arriba sigue diciendo cual es. */
++		{
++			static unsigned long ultimo_vuelco_incr;
++			if (time_after(jiffies, ultimo_vuelco_incr + msecs_to_jiffies(10000))) {
++				ultimo_vuelco_incr = jiffies;
++				nvhost_debug_dump(syncpt_to_dev(sp));
++			}
++		}
+ 		return;
+ 	}
+ 	writel(bit_mask(id), dev->sync_aperture +
+diff --git a/drivers/video/tegra/host/nvhost_cdma.c b/drivers/video/tegra/host/nvhost_cdma.c
+index c318ed0a0eb..1e321a2e3d7 100644
+--- a/drivers/video/tegra/host/nvhost_cdma.c
++++ b/drivers/video/tegra/host/nvhost_cdma.c
+@@ -31,6 +31,12 @@
+ #include <linux/kfifo.h>
+ #include <trace/events/nvhost.h>
+ #include <linux/interrupt.h>
++#include <linux/string.h>
++
++/* mocha K-81: el boton de rescate del canal exclusivo vive en nvhost_channel.c ✓ (mismo modulo) ✓.
++ * Se enciende con 'mocha_k76b=1' en la linea de mando (asi esta, permanente) o desde
++ * /sys/kernel/mocha_k76b/enable ✓, y apagarlo deja el kernel exactamente como estaba antes ✓. */
++extern int mocha_k76b_enabled(void);
+ 
+ /*
+  * TODO:
+@@ -267,6 +273,7 @@ void nvhost_cdma_update_sync_queue(struct nvhost_cdma *cdma,
+ {
+ 	u32 get_restart;
+ 	struct nvhost_job *job = NULL;
++	struct nvhost_job *desplazado = NULL;  /* mocha K-81: primer job de OTRO contexto ✓ */
+ 	int nb_pts = nvhost_syncpt_nb_pts(syncpt);
+ 	DECLARE_BITMAP(syncpt_used, nb_pts);
+ 
+@@ -316,6 +323,29 @@ out:
+ 	 * properly for this buffer and resources are freed.
+ 	 */
+ 
++	/* mocha K-81 FIX ✓: en canales de camara (vi/isp), rescate AGRESIVO de TODOS los jobs.
++	 * El timeout del CDMA ocurre cuando el canal entra en torndown; el blob de 2015
++	 * espera syncpts que nunca llegan. Completar TODOS los jobs pendientes por CPU
++	 * libera los fences y evita que el HAL devuelva -22 (EINVAL) al reabrir. */
++	if (mocha_k76b_enabled() && (!strncmp(dev->name, "vi", 2) || !strncmp(dev->name, "isp", 3))) {
++		struct nvhost_job *j;
++		int total = 0;
++		list_for_each_entry(j, &cdma->sync_queue, list) {
++			if (j->timeout == 0) continue;
++			int i;
++			for (i = 0; i < j->num_syncpts; ++i) {
++				nvhost_cdma_finalize_job_incrs(syncpt, j->sp + i);
++				if (j->sp[i].waitbase != NVSYNCPT_INVALID)
++					nvhost_syncpt_cpu_set_wait_base(dev, j->sp[i].waitbase, j->sp[i].fence);
++			}
++			j->timeout = 0;
++			total++;
++		}
++		if (total)
++			dev_info(&dev->dev, "mocha K-81 FIX: rescate agresivo %d job(s) en %s.%d: fences liberados \u2713\n",
++				total, dev->name, dev->id);
++	}
++
+ 	dev_dbg(&dev->dev,
+ 		"%s: perform CPU incr on pending same ctx buffers\n",
+ 		__func__);
+@@ -329,8 +359,10 @@ out:
+ 		int i;
+ 
+ 		/* different context, gets us out of this loop */
+-		if (job->clientid != cdma->timeout.clientid)
++		if (job->clientid != cdma->timeout.clientid) {
++			desplazado = job;  /* mocha K-81: aqui empiezan los desplazados ✓ */
+ 			break;
++		}
+ 
+ 		nvhost_job_dump(&dev->dev, job);
+ 
+@@ -355,6 +387,57 @@ out:
+ 		if (job->clientid == cdma->timeout.clientid)
+ 			job->timeout = min(job->timeout, 500);
+ 
++	/* mocha K-81 ✓, medido 2026-11-22 en el camera.log/s.log del usuario ✓✓:
++	 *   22:29:29.114 CAM_VideoModule: startVideoRecording ✓
++	 *   22:29:29-45  el sondeo de nuestro envoltorio sube los fences que NUNCA senalizan:
++	 *                142 -> 146 -> 167 -> 187 ✓ (en previsualizacion normal no suben ✓)
++	 *   22:29:45.156 Camera2Client: notifyError: Error condition 0 reported by HAL, requestId -1 ✓✓
++	 *   22:29:45.478 Camera3Wrapper: Timed out draining 1 stock capture requests ✓
++	 *   22:29:49.007 / 57.508 clearStreamingRequest: Device has encountered a serious error ✓
++	 *   22:29:47.393 -> 22:29:57.393 el connect de la reapertura se rinde a los 10 s ✓ y sale el
++	 *                cartel 'Error de camara ✓'; ademas el log de la HAL esta inundado de
++	 *                'Waiting on the syncpt semaphore failed 0x2 ✓' (217 634 repeticiones/segundo ✓).
++	 * En el ciclo bueno (22:28:47 ✓) no hay 'Error condition ✓' y el disconnect dura 181 ms ✓.
++	 *
++	 * Causa en este fichero ✓: el bucle de arriba solo completa por CPU los jobs del MISMO
++	 * contexto y **rompe en el primer job de otro clientid ✓**.  En mocha el canal de camara es
++	 * EXCLUSIVO y lo comparten varios clientes (vi, isp, vi_trace...; medido: 'num_mapped_chs=1
++	 * exclusive=1 ✓' y 'cdma: slots_used 2 ✓'), asi que los jobs de los otros clientes se quedan en
++	 * sync_queue sin que nadie senalice su syncpt ni su waitbase: el blob de 2015 espera un
++	 * semaphore que nunca sube ✓, los release fences no senalizan ✓, el HAL entra en estado fatal ✓
++	 * y la reapertura no puede abrir hasta que el desmontaje termina (minutos ✓).
++	 *
++	 * K-81: en canales de camara ✓, completar tambien por CPU los jobs de los OTROS contextos ✓
++	 * (syncpt + waitbase, igual que arriba) para que sus fences senalicen ✓ y los jobs salgan del
++	 * sync_queue al hacer dequeue.  NO se toca el push buffer de esos contextos: sus slots pueden
++	 * seguir en marcha en el hardware, y NOP-earlos corromperia a un cliente sano ✓.  Solo se
++	 * aplica con el boton K-76b puesto ✓ y a los canales vi/isp ✓ (el GPU queda fuera ✓).
++	 */
++	if (desplazado && mocha_k76b_enabled() &&
++			(!strncmp(dev->name, "vi", 2) || !strncmp(dev->name, "isp", 3))) {
++		int completados = 0;
++
++		list_for_each_entry_from(desplazado, &cdma->sync_queue, list) {
++			int i;
++
++			desplazado->timeout = 0;  /* no queremos otro timeout detras ✓ */
++			for (i = 0; i < desplazado->num_syncpts; ++i) {
++				nvhost_cdma_finalize_job_incrs(syncpt, desplazado->sp + i);
++
++				if (desplazado->sp[i].waitbase != NVSYNCPT_INVALID)
++					nvhost_syncpt_cpu_set_wait_base(dev,
++						desplazado->sp[i].waitbase,
++						desplazado->sp[i].fence);
++			}
++			completados++;
++		}
++
++		if (completados)
++			dev_info(&dev->dev,
++				"mocha K-81: %d job(s) de otros contextos completados por CPU en %s.%d: fences liberados ✓\n",
++				completados, dev->name, dev->id);
++	}
++
+ 	dev_dbg(&dev->dev,
+ 		"%s: finished sync_queue modification\n", __func__);
+ 
+@@ -526,6 +609,117 @@ void nvhost_cdma_update(struct nvhost_cdma *cdma)
+ 	mutex_unlock(&cdma->lock);
+ }
+ 
++/*
++ * mocha K-92 (2026-11-24, medido en el arranque de las 07:39 con el banco k90_ciclo_v2).
++ *
++ * K-91 consigue que el cliente obtenga el canal VI exclusivo huerfano, pero el ANILLO del CDMA
++ * conserva los pushbuffers del trabajo muerto, y ahi es donde se atasca todo.  Medido:
++ *
++ *   07:39:11  arranca el provider 2.4; para leer los metadatos estaticos abre la camara, manda
++ *             algun submit y la cierra.  El cierre NO vacia el anillo.
++ *   07:39:15  'mocha K-76a: vi.0 exclusivo ocupado; canal 0 chid 10 refcount 1 cur_ctx 00000000
++ *              cdma: slots_used 2 ...'   ->  K-91 reutiliza el canal (refcount 2, luego 3).
++ *   07:39:20  la app configura streams (1920x1080) y manda sus pushbuffers POR EL MISMO canal.
++ *   07:39:23  'provider@2.4-se: syncpoint id 25 (isp.0_0) stuck waiting 1, timeout=609'
++ *             'provider@2.4-se: syncpoint id 24 (vi.0_4) stuck waiting 1, timeout=609'
++ *             VALOR 1 = CERO incrementos: el trabajo nuevo jamas llego a ejecutarse.
++ *   07:39:25  el vuelco dice 'DMAPUT 81be0080, DMAGET 81be0028' (quedan slots sin consumir) y
++ *             'JOB, syncpt_id=22, syncpt_val=1, first_get=81be0000' -> el job RESIDUAL del arranque
++ *             sigue delante en el anillo.
++ *             'cdma_timeout_handler: timeout: 22 (vi.0_2) ctx 0xc41b0800, HW thresh 0, done 1'
++ *             'mocha K-81 FIX: rescate agresivo 8 job(s) en vi.0.0: fences liberados'
++ *
++ * O sea: K-91 entrega el canal pero el nuevo cliente empuja detras de trabajo muerto.  K-81 le
++ * libera los fences al cliente (por eso ya no vemos el -22 ni el cartel de 'Error de camara'), pero
++ * el DMA sigue reintentando los slots viejos y el pipeline no entrega un solo cuadro.
++ *
++ * K-92 hace, SOLO en el momento de reutilizar un canal exclusivo de camara sin dueno (cur_ctx NULL,
++ * modulo vi/isp, boton K-76b puesto), lo que la maquinaria de timeout ya hace de forma nativa pero
++ * despues de dejar al cliente 609 s colgado:
++ *   1) completar por CPU los syncpts y las waitbases de los jobs colgados (la misma primitiva K-81);
++ *   2) NOP-ear sus slots en el pushbuffer (cdma_op().timeout_pb_cleanup) para que el DMA no los
++ *      vuelva a ejecutar: con cur_ctx == NULL no hay ningun cliente sano dueno de esos slots;
++ *   3) descargar la cola con update_cdma_locked (los fences ya vencen, asi que salen y devuelven
++ *      hueco al pushbuffer);
++ *   4) si la cola queda vacia, re-armar el DMA desde PUT (cdma_op().start), que es la ruta normal
++ *      de arranque en idle: DMAGET se pone en DMAPUT y el trabajo muerto queda detras del GET.
++ *
++ * NO se llama a nvhost_cdma_deinit ni a nvhost_cdma_stop: ahi esta el cuelgue que ya provoco la
++ * primera version de K-76b (liberar el pushbuffer mientras el DMA lo leia -> kernel colgado en el
++ * arranque, hubo que recuperar por fastboot).  Ademas hay tope de re-armados por arranque, para que
++ * un fallo no se convierta en bucle.
++ */
++static int mocha_rearmados;
++
++int nvhost_cdma_mocha_vaciar(struct nvhost_channel *ch, const char *motivo)
++{
++	struct nvhost_cdma *cdma;
++	struct nvhost_master *host;
++	struct nvhost_syncpt *sp;
++	struct nvhost_job *j;
++	int completados = 0, nop_eados = 0, running_antes;
++
++	if (!ch || ch->chid == NVHOST_INVALID_CHANNEL || !ch->dev)
++		return -ENODEV;
++	if (mocha_rearmados >= 32) {
++		dev_warn(&ch->dev->dev,
++			"mocha K-92: tope de re-armados alcanzado (32); no se vacia el anillo de chid %d\n",
++			ch->chid);
++		return -EBUSY;
++	}
++
++	cdma = &ch->cdma;
++	host = cdma_to_dev(cdma);
++	sp = &host->syncpt;
++
++	mutex_lock(&cdma->lock);
++	running_antes = cdma->running;
++
++	/* 1) fences por CPU (syncpt + waitbase), igual que K-81 */
++	list_for_each_entry(j, &cdma->sync_queue, list) {
++		int i;
++
++		for (i = 0; i < j->num_syncpts; ++i) {
++			nvhost_cdma_finalize_job_incrs(sp, j->sp + i);
++			if (j->sp[i].waitbase != NVSYNCPT_INVALID)
++				nvhost_syncpt_cpu_set_wait_base(ch->dev,
++						j->sp[i].waitbase, j->sp[i].fence);
++		}
++		j->timeout = 0;	/* no queremos otro timeout detras */
++		completados++;
++	}
++
++	/* 2) NOP-ear los slots de ese trabajo muerto */
++	list_for_each_entry(j, &cdma->sync_queue, list) {
++		cdma_op().timeout_pb_cleanup(cdma, j->first_get, j->num_slots);
++		nop_eados++;
++	}
++
++	/* 3) descargar la cola y recuperar hueco del pushbuffer */
++	update_cdma_locked(cdma);
++
++	/* 4) anillo limpio: re-armar el DMA desde PUT */
++	if (list_empty(&cdma->sync_queue)) {
++		cdma->running = false;
++		cdma_op().start(cdma);
++	} else {
++		/* seguiria habiendo trabajo en vuelo: no se toca la cola, solo se despierta
++		 * la carga para que el DMA avance con lo que ya hay dentro */
++		if (!cdma->running)
++			cdma_op().start(cdma);
++	}
++
++	mocha_rearmados++;
++	dev_info(&ch->dev->dev,
++		"mocha K-92: %s chid %d anillo vaciado (%s): jobs %d completados por CPU, %d slots NOP, cola %s, running %d->%d, re-armados %d\n",
++		dev_name(&ch->dev->dev), ch->chid, motivo ? motivo : "",
++		completados, nop_eados,
++		list_empty(&cdma->sync_queue) ? "vacia" : "aun con trabajo",
++		running_antes, cdma->running, mocha_rearmados);
++	mutex_unlock(&cdma->lock);
++	return 0;
++}
++
+ /**
+  * Wait for push buffer to be empty.
+  * @cdma pointer to channel cdma
+diff --git a/drivers/video/tegra/host/nvhost_cdma.h b/drivers/video/tegra/host/nvhost_cdma.h
+index 49dc594f1ee..f05b088557c 100644
+--- a/drivers/video/tegra/host/nvhost_cdma.h
++++ b/drivers/video/tegra/host/nvhost_cdma.h
+@@ -28,6 +28,7 @@
+ #include <linux/list.h>
+ 
+ struct nvhost_syncpt;
++struct nvhost_channel;
+ struct nvhost_userctx_timeout;
+ struct nvhost_job;
+ struct mem_mgr;
+@@ -114,4 +115,9 @@ unsigned int nvhost_cdma_wait_locked(struct nvhost_cdma *cdma,
+ 		enum cdma_event event);
+ void nvhost_cdma_update_sync_queue(struct nvhost_cdma *cdma,
+ 		struct nvhost_syncpt *syncpt, struct platform_device *dev);
++
++/* mocha K-92: vaciar el anillo CDMA de un canal exclusivo de camara sin dueno antes de
++ * reutilizarlo (ver el comentario largo en nvhost_cdma.c).  Devuelve 0 si lo vacio. */
++int nvhost_cdma_mocha_vaciar(struct nvhost_channel *ch, const char *motivo);
++
+ #endif
+diff --git a/drivers/video/tegra/host/nvhost_channel.c b/drivers/video/tegra/host/nvhost_channel.c
+index 0f405cb7d10..a717057ab4f 100644
+--- a/drivers/video/tegra/host/nvhost_channel.c
++++ b/drivers/video/tegra/host/nvhost_channel.c
+@@ -23,6 +23,7 @@
+ #include "nvhost_acm.h"
+ #include "nvhost_job.h"
+ #include "nvhost_hwctx.h"
++#include "nvhost_cdma.h"	/* mocha K-92: nvhost_cdma_mocha_vaciar() */
+ #include "chip_support.h"
+ 
+ #include <trace/events/nvhost.h>
+@@ -265,6 +266,14 @@ static int mocha_k76b;
+ /* true a partir de late_initcall: durante el arranque no se rescata nada. */
+ static bool mocha_pronto;
+ 
++/* mocha K-81 ✓: lo consulta el rescate del CDMA (nvhost_cdma.c ✓, mismo modulo ✓) para saber si
++ * puede completar por CPU los jobs de los OTROS contextos del canal exclusivo de camara ✓.
++ * Con el boton apagado, nvhost_cdma.c no hace nada distinto de antes ✓. */
++int mocha_k76b_enabled(void)
++{
++	return mocha_k76b;
++}
++
+ static ssize_t mocha_k76b_show(struct kobject *kobj, struct kobj_attribute *attr,
+ 				   char *buf)
+ {
+@@ -355,6 +364,61 @@ static bool mocha_k76b_permitido(void)
+  * Si running sigue a true o queda algo en la cola, se devuelve false y se deja el -EBUSY tal cual:
+  * preferimos la camara inoperativa hasta reiniciar antes que liberar un pushbuffer en uso.
+  */
++/*
++ * mocha K-91 (2026-11-23, medido en el arranque limpio de las 18:57 con camera.log + dmesg):
++ *   [212.42] vi vi.0: mocha K-76a: vi.0 exclusivo ocupado; canal 0 chid 7 refcount 1
++ *            cur_ctx 00000000 cdma: slots_used 2 first_get 0x80096000 last_put 0x80096010
++ *            running 1 torndown 0
++ *   [212.42] vi vi.0: mocha K-76a: vi.0 num_channels=1 num_mapped_chs=1 exclusive=1 keepalive=1
++ *   [217.00] host1x: cdma_timeout_handler: timeout: 22 (vi.0_2) ctx 0xcbdac700
++ *   [217.00] vi vi.0: mocha K-81 FIX: rescate agresivo 1 job(s) en vi.0.0: fences liberados
++ * ...y aun asi la apertura del canal SEGUA dando -EBUSY: el blob de 2015 se queda sin canal y
++ * 'camera3_device_open' sale con -22 -> 'No se puede establecer conexion con la camara'.
++ *
++ * Que significa: el canal VI exclusivo ya esta mapeado DESDE EL PROBE (keepalive=1; el sensor se
++ * enciende al arrancar y deja 'allocated waitbase 7 for vi.0[0]').  'cur_ctx == NULL' dice que
++ * NINGUN cliente es dueno del contexto, y el 'refcount 1' es la referencia que tomo el propio
++ * arranque.  Como el modulo es exclusive=1 con num_channels=1, la rama de arriba rechaza siempre
++ * mapear otro canal y el cliente se queda sin canal para siempre.
++ *
++ * K-76b lo arregla DESMONTANDO el canal (nvhost_putchannel -> unmap -> cdma stop + deinit), y por
++ * eso exige 'cdma.running == false' y 'sync_queue' vacia: la primera version, sin esa comprobacion,
++ * libero el pushbuffer mientras el DMA lo leia y colgo el kernel (hubo que recuperar por fastboot).
++ * En la realidad medida esa condicion NUNCA se cumple ('running 1', 'slots_used 2'), asi que K-76b
++ * no llega a rescatar nunca.
++ *
++ * K-91 NO desmonta nada: hace con el modulo exclusivo lo que la rama no-exclusiva (justo debajo)
++ * hace desde siempre con los demas modulos -> REUTILIZAR el canal ya mapeado sumando una
++ * referencia.  No se libera memoria, no se toca el pushbuffer, no se llama a stop/deinit: no hay
++ * forma de colgar el kernel.  Los jobs residuales ya tienen syncpt y waitbase completados por CPU
++ * (K-81), y el nuevo cliente manda sus pushbuffers por el mismo canal, que es el funcionamiento
++ * normal de host1x (varios contextos comparten canal por clase; aqui vi + isp lo comparten).
++ *
++ * Requisitos: 'cur_ctx == NULL' (nadie es dueno: canal de arranque o huerfano) y modulo vi/isp.
++ * Mandado por el mismo boton mocha_k76b, para poder apagarlo desde /sys sin recompilar.
++ */
++static bool mocha_canal_reutilizable(struct nvhost_device_data *pdata,
++				     struct nvhost_channel *ch)
++{
++	const char *nombre;
++
++	if (!mocha_pronto)
++		return false;
++	if (!ch || !ch->dev || ch->chid == NVHOST_INVALID_CHANNEL)
++		return false;
++	if (ch->cur_ctx)
++		return false;	/* hay un cliente dueno: no se le mete a nadie en medio */
++	if (ch->refcount <= 0)
++		return false;
++
++	/* Solo los modulos de camara (vi.0 / vi.1 / isp.0 / isp.1). */
++	nombre = dev_name(&pdata->pdev->dev);
++	if (strncmp(nombre, "vi", 2) != 0 && strncmp(nombre, "isp", 3) != 0)
++		return false;
++
++	return true;
++}
++
+ static bool mocha_canal_huerfano(struct nvhost_device_data *pdata,
+ 				struct nvhost_channel *ch)
+ {
+@@ -438,6 +502,7 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
+ 	if (pdata->num_channels == pdata->num_mapped_chs) {
+ 		if (pdata->exclusive) {
+ 			struct nvhost_channel *huerfano = NULL;	/* mocha K-76b */
++			struct nvhost_channel *reutilizable = NULL;	/* mocha K-91 */
+ 			/*
+ 			 * mocha K-76a, medido 2026-11-20 en mocha (T124).  Este retorno era
+ 			 * completamente silencioso, y es el origen de toda la cadena que dejaba la
+@@ -472,11 +537,34 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
+ 					ocupado->cdma.torndown);
+ 				if (mocha_canal_huerfano(pdata, ocupado))
+ 					huerfano = ocupado;
++				if (mocha_canal_reutilizable(pdata, ocupado))
++					reutilizable = ocupado;	/* mocha K-91 */
+ 			}
+ 			dev_err(&pdata->pdev->dev,
+ 				"mocha K-76a: %s num_channels=%d num_mapped_chs=%d exclusive=%d keepalive=%d\n",
+ 				dev_name(&pdata->pdev->dev), pdata->num_channels,
+ 				pdata->num_mapped_chs, pdata->exclusive, pdata->keepalive);
++			/* mocha K-91: si el canal esta mapeado pero NADIE es dueno de su contexto, se
++			 * reutiliza en vez de devolver -EBUSY.  Se hace con host->chlist_mutex sujeto,
++			 * igual que la rama no-exclusiva de abajo.  Si K-76b si puede desmontar con
++			 * seguridad (huerfano != NULL), se le deja pasar a el primero. */
++			if (mocha_k76b && !huerfano && reutilizable) {
++				/* mocha K-92: antes de entregar el canal hay que dejar su anillo CDMA
++				 * sin trabajo muerto.  Sin esto (medido 2026-11-24 07:39) K-91 daba el
++				 * canal, la app empujaba detras del job residual del arranque y los
++				 * syncpts se quedaban en valor 1: 'stuck waiting 1' en isp.0_0 y vi.0_4,
++				 * cero cuadros, y 10 s despues 'cdma_timeout_handler' con K-81.
++				 * cdma->lock se toma dentro del helper; aqui solo sujetamos chlist_mutex. */
++				nvhost_cdma_mocha_vaciar(reutilizable, "reutilizar K-91");
++				reutilizable->refcount++;
++				*channel = reutilizable;
++				mutex_unlock(&host->chlist_mutex);
++				dev_info(&pdata->pdev->dev,
++					"mocha K-91: %s canal exclusivo chid %d REUTILIZADO (cur_ctx NULL, refcount %d); el cliente no se queda sin canal\n",
++					dev_name(&pdata->pdev->dev), reutilizable->chid,
++					reutilizable->refcount);
++				return 0;
++			}
+ 			mutex_unlock(&host->chlist_mutex);
+ 
+ 			/* mocha K-76b: si el dueno del canal esta muerto, se rescata y se reintenta. */
+diff --git a/drivers/video/tegra/host/nvhost_syncpt.c b/drivers/video/tegra/host/nvhost_syncpt.c
+index 52d17e77cb7..088d133709c 100644
+--- a/drivers/video/tegra/host/nvhost_syncpt.c
++++ b/drivers/video/tegra/host/nvhost_syncpt.c
+@@ -432,7 +432,21 @@ int nvhost_syncpt_wait_timeout(struct nvhost_syncpt *sp, u32 id,
+ 						"is timeout %d too low?\n",
+ 						low_timeout);
+ 				}
+-				nvhost_debug_dump(syncpt_to_dev(sp));
++				/* mocha K-92b: el vuelco completo de host1x (todos los syncpoints + todos
++				 * los canales) se pidi 3 veces en 13 s y solto 1550 lineas de kernel.
++				 * En mocha eso coincide con la caida del enlace USB/adb (medido 2026-11-24
++				 * 07:39:25, el logcat y el banco se cortan ahi).  Se limita a un vuelco
++				 * cada 10 s por arranque; la informacion que interesa (que syncpoint esta
++				 * atascado y con que valor) ya la imprimen las lineas de encima. */
++				{
++					static unsigned long ultima_vuelco;
++					if (time_after(jiffies, ultima_vuelco + msecs_to_jiffies(10000))) {
++						ultima_vuelco = jiffies;
++						nvhost_debug_dump(syncpt_to_dev(sp));
++					} else {
++						pr_info("host1x: vuelco completo omitido (limite 1 cada 10 s, mocha K-92b)\n");
++					}
++				}
+ 			}
+ 			check_count++;
+ 		}

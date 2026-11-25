@@ -1,0 +1,17 @@
+lineage-sdk: parche JUBILADO en lineage-20.0 (A13).
+
+0001-health-null-guard-when-HAL-absent.patch hacia falta en 19.1 porque
+ChargingControlController.isChargingModeSupported() llamaba a
+mChargingControl.getSupportedMode() sin comprobar el nulo cuando el HAL
+vendor.lineage.health no esta declarado (NPE en HealthInterfaceService.onStart).
+
+En A13 upstream ya cubre el caso (medido en lineage-sdk, rama lineage-20.0, HEAD
+e2c5bd21):
+  * constructor: ServiceManager.waitForDeclaredService(...) + `if (mChargingControl ==
+    null) { Log.i("Lineage Health HAL not found"); return; }`
+  * isSupported() { return mChargingControl != null; }              (linea ~188)
+  * isChargingModeSupported(mode) { return isSupported() && (mChargingControl... ) }
+    (linea ~257)  -> cortocircuita antes de desreferenciar
+
+Por eso el fichero se mueve aqui: NO se aplica.  Si alguna vez Lineage vuelve a quitar
+la guarda, restaurar el nombre del directorio (lineage-sdk/) y su BASE.
