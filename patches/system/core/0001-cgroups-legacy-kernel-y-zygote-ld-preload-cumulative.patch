@@ -848,7 +848,7 @@ index 4092c1a37..6d50fdff6 100644
    ]
  }
 diff --git a/rootdir/init.rc b/rootdir/init.rc
-index 2b53d883e..388826e25 100644
+index 2b53d883e..a3e732d86 100644
 --- a/rootdir/init.rc
 +++ b/rootdir/init.rc
 @@ -97,36 +97,8 @@ on init
@@ -900,10 +900,28 @@ index 2b53d883e..388826e25 100644
  
      # Create a cpu group for camera daemon processes
      mkdir /dev/cpuctl/camera-daemon
-@@ -213,25 +184,8 @@ on init
-     write /dev/stune/nnapi-hal/schedtune.boost 1
-     write /dev/stune/nnapi-hal/schedtune.prefer_idle 1
+@@ -195,43 +166,17 @@ on init
+     chmod 0664 /dev/cpuctl/camera-daemon/tasks
+     chmod 0664 /dev/cpuctl/camera-daemon/cgroup.procs
  
+-    # Create an stune group for camera-specific processes
+-    mkdir /dev/stune/camera-daemon
+-    chown system system /dev/stune/camera-daemon
+-    chown system system /dev/stune/camera-daemon/tasks
+-    chown system system /dev/stune/camera-daemon/cgroup.procs
+-    chmod 0664 /dev/stune/camera-daemon/tasks
+-    chmod 0664 /dev/stune/camera-daemon/cgroup.procs
+-
+-    # Create an stune group for NNAPI HAL processes
+-    mkdir /dev/stune/nnapi-hal
+-    chown system system /dev/stune/nnapi-hal
+-    chown system system /dev/stune/nnapi-hal/tasks
+-    chown system system /dev/stune/nnapi-hal/cgroup.procs
+-    chmod 0664 /dev/stune/nnapi-hal/tasks
+-    chmod 0664 /dev/stune/nnapi-hal/cgroup.procs
+-    write /dev/stune/nnapi-hal/schedtune.boost 1
+-    write /dev/stune/nnapi-hal/schedtune.prefer_idle 1
+-
 -    # Create blkio group and apply initial settings.
 -    # This feature needs kernel to support it, and the
 -    # device's init.rc must actually set the correct values.
@@ -923,12 +941,21 @@ index 2b53d883e..388826e25 100644
 -    write /dev/blkio/background/blkio.bfq.weight 10
 -    write /dev/blkio/blkio.group_idle 0
 -    write /dev/blkio/background/blkio.group_idle 0
++    # mocha (A13): fuera los dos bloques de `/dev/stune` (camera-daemon y nnapi-hal) que A13
++    # conserva de serie (43 referencias aguas arriba). El kernel 3.10 de Tegra K1 no tiene
++    # schedtune (no hay CONFIG_SCHED_TUNE ni una sola referencia a stune en el arbol del kernel),
++    # asi que /dev/stune nunca existe: cada arranque se saldaba con ~15 errores de init
++    # (mkdir/chown/chmod/write sobre rutas inexistentes). Los `writepid` que apuntan a stune en
++    # los .rc (p.ej. initfiles/init.tn8.rc:83) siguen validos porque el parche de
++    # init/service_utils.cpp (`WritePidToFiles`) salta los destinos cuyo controlador no esta
++    # configurado en lugar de abortar.
++
 +    # /dev/blkio: el kernel 3.10 de mocha no compila CONFIG_CGROUP_BLK -> el bloque
 +    # completo (mkdir/chown/write blkio.weight...) solo genera errores en el arranque
  
      restorecon_recursive /mnt
  
-@@ -329,70 +283,9 @@ on init
+@@ -329,70 +274,9 @@ on init
      # /proc/net/fib_trie leaks interface IP addresses
      chmod 0400 /proc/net/fib_trie
  
@@ -1002,7 +1029,7 @@ index 2b53d883e..388826e25 100644
      chmod 0664 /dev/cpuset/foreground/cgroup.procs
      chmod 0664 /dev/cpuset/background/cgroup.procs
      chmod 0664 /dev/cpuset/system-background/cgroup.procs
-@@ -448,8 +341,7 @@ on init
+@@ -448,8 +332,7 @@ on init
      # This is used by Bionic to select optimized routines.
      write /dev/cpu_variant:${ro.bionic.arch} ${ro.bionic.cpu_variant}
      chmod 0444 /dev/cpu_variant:${ro.bionic.arch}

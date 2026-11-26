@@ -22,6 +22,18 @@
 #include <sys/types.h>
 #include <camera/ICameraClient.h>
 
+// mocha (A13): `CAMERA_FRAME_DATA_BUF`/`CAMERA_FRAME_DATA_FD` venian de la enumeracion legacy
+// `camera_frame_data_type_t` de system/core/libsystem/include/system/camera.h, y A13 recorto esa
+// enumeracion de la cabecera (junto con CAMERA_META_DATA_*, CAMERA_CMD_HISTOGRAM_* etc). Este
+// fichero es el fork del cliente de camara de Android 4/5 que usa el shim de mocha, y necesita
+// la constante para saber si el `ext1` del mensaje de preview trae un fd o un buffer. Se reponen
+// aqui los valores EXACTOS que tenian en lineage-19.1 (0x000 buffer / 0x100 fd), en scope global
+// para no tocar el include path del modulo.
+enum {
+    CAMERA_FRAME_DATA_BUF = 0x000,
+    CAMERA_FRAME_DATA_FD  = 0x100,
+};
+
 namespace android {
 
 enum {

@@ -1,0 +1,27 @@
+PARCHE JUBILADO EN lineage-20.0 (A13) - 2026-11-25
+
+Que hacia: anadia a webview_zygote
+    allow webview_zygote system_server:process getpgid;
+    allow webview_zygote isolated_app:process setpgid;
+y tocaba tambien las instantaneas congeladas prebuilts/api/30.0 y api/32.0.
+
+Por que ya no va:
+1) A13 ya trae esas dos reglas de serie en private/webview_zygote.te (lineas 47 y 50 del
+   fichero upstream, igual que en la instantanea congelada prebuilts/api/33.0). No hay denial
+   de pgroup que arreglar.
+2) El parche estaba escrito "en lugar" de dos reglas ajenas y las BORRABA:
+    allow webview_zygote same_process_hal_file:file { execute read open getattr map };
+    allow webview_zygote system_data_file:lnk_file r_file_perms;
+   En A13 esas dos siguen presentes en upstream y hacen falta (mapeo de libs HAL in-process y
+   lectura de los symlinks de /data/ui-.../WebView, p.ej. los enlaces de /data/misc/webview_* y
+   los dalvikcache). Dejarlas fuera = webview_zygote sin permisos, denials reales.
+3) Y rompia el build: en 20.0 el nivel congelado es API 33, y el parche no tocaba
+   prebuilts/api/33.0, asi que fallaba el test de congelacion:
+     FAILED: out/soong/.intermediates/system/sepolicy/sepolicy_freeze_test/freeze_test
+     diff -r -q -x bug_map system/sepolicy/private system/sepolicy/prebuilts/api/33.0/private
+     "Los archivos ... webview_zygote.te son distintos"
+   (en 19.1 el nivel congelado era 32 y por eso actualizo 30.0/32.0; en 20.0 habria que
+   actualizar 33.0 tambien, pero como el punto 1 deja el parche sin proposito, se retira).
+
+Si algun dia volvia a hacer falta: anadir las reglas al final del fichero (sin borrar nada) y
+reflejarlas en system/sepolicy/prebuilts/api/33.0/private/webview_zygote.te.
