@@ -30,15 +30,16 @@
 # Si hiciera falta en surfaceflinger/HALs, anadir la misma linea con `setenv` en
 # frameworks/native/data/etc/surfaceflinger.rc (o en el .rc del HAL), jams export global.
 on early-init
-    write /dev/kmsg "mocha: nvgpu shims via per-service setenv (zygote); no LD_PRELOAD global"
+    write /dev/kmsg mocha_nvgpu_shims_aqui
 
 # Diagnostica graficos (2026-10-26): los avisos de inicializacion de los blobs NVIDIA/Tegra
 # (NvOsDebugPrintf -> stderr) los descarta init porque el stderr de los servicios va a
 # /dev/null. Con debug.sf.stderr=1, surfaceflinger (parche en main_surfaceflinger.cpp) los
 # vuelca a /data/system/sf.err, que sobrevive al crash-loop y es legible desde adb o TWRP.
 # Desactivar quitando la linea (o con `setprop debug.sf.stderr 0`).
-on early-init
-    setprop debug.sf.stderr 1
+# MOCHA-A13: temporalmente fuera (sospecha de abort() de init justo aqui)
+#on early-init
+#    setprop debug.sf.stderr 1
 
 # shim de atomic también para los HAL vendor que lo necesiten (setenv por servicio):
 #   service vendor.hwcomposer-2-1 ...  setenv LD_PRELOAD /vendor/lib/libshim_atomic.so
