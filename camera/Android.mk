@@ -1,3 +1,9 @@
+# ==== MOCHA-A13: cuarentena de camara (ver mocha.mk, MOCHA_CAMERA_OFF) ====
+# Los wrappers vendor (camera.tegra / camera.mocha) enlazan libcamera_client, y A13 no
+# puede generar esa variante vendor; ademas el provider revienta con SIGSEGV al arrancar.
+# Mientras MOCHA_CAMERA_OFF := true, estos modulos ni se definen (sacarlos solo de
+# PRODUCT_PACKAGES no basta: la peticion de variante vendor seguiria existiendo).
+ifneq ($(MOCHA_CAMERA_OFF),true)
 LOCAL_PATH := $(call my-dir)
 
 include $(CLEAR_VARS)
@@ -123,3 +129,4 @@ LOCAL_CFLAGS := -fno-exceptions -fno-rtti
 include $(BUILD_SHARED_LIBRARY)
 
 include $(call all-makefiles-under,$(LOCAL_PATH))
+endif

@@ -458,3 +458,26 @@ PRODUCT_PROPERTY_OVERRIDES += \
 # Puerta de registro (T-02): un brunch de mocha no arranca si el registro de parches no
 # reproduce el arbol.  Ver patches/README.md y patches/check.sh.
 include $(LOCAL_PATH)/patches/registry_gate.mk
+
+# ==== MOCHA-A13 (cuarentena de camara para estabilizar el arranque) =========
+# El provider de camara revienta con SIGSEGV nada mas arrancar y entra en crash-loop
+# cada 2 s (arrastra a cameraserver/system_server y machaca tombstoned). Para validar el
+# resto del arranque se saca el frente de camara del producto Y de la entrada VINTF de
+# manifest.xml (declarar una instancia sin binario hace fallar el chequeo de
+# compatibilidad VINTF de A13). Los modulos tampoco se definen: ver camera/Android.mk,
+# puerta con MOCHA_CAMERA_OFF.
+# Reactivar: MOCHA_CAMERA_OFF := false y descomentar el bloque <hal> en manifest.xml.
+MOCHA_CAMERA_OFF := true
+ifeq ($(MOCHA_CAMERA_OFF),true)
+PRODUCT_PACKAGES := $(filter-out \
+    android.hardware.camera.provider@2.4-service \
+    android.hardware.camera.provider@2.4-impl \
+    camera.device@1.0-impl \
+    camera.tegra \
+    camera.mocha \
+    libshim_camera \
+    libbeautify \
+    libmocha_cpp_shim \
+, $(PRODUCT_PACKAGES))
+endif
+# ============================================================================

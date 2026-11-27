@@ -196,6 +196,9 @@
             <instance>default</instance>
         </interface>
     </hal>
+    <!-- MOCHA-A13: provider de camara fuera mientras se estabiliza el arranque
+         (crash-loop con SIGSEGV). Quitarlo solo del binario no vale: habria que quitar
+         tambien el paquete; se comentan las dos cosas a la vez.
     <hal format="hidl">
         <name>android.hardware.camera.provider</name>
         <transport>hwbinder</transport>
@@ -206,4 +209,5 @@
         </interface>
         <fqname>@2.4::ICameraProvider/legacy/0</fqname>
     </hal>
+    -->
 </manifest>
