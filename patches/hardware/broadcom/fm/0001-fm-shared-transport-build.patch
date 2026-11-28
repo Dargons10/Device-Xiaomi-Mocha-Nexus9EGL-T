@@ -1,3 +1,29 @@
+diff --git a/brcm-uim-sysfs/Android.mk b/brcm-uim-sysfs/Android.mk
+index 3158910..c215025 100755
+--- a/brcm-uim-sysfs/Android.mk
++++ b/brcm-uim-sysfs/Android.mk
+@@ -15,6 +15,21 @@ LOCAL_SRC_FILES:= \
+     utils.c
+ 
+ LOCAL_CFLAGS:= -c -W -Wall -O2 -D_POSIX_SOURCE -DUIM_DEBUG -DBLUEDROID_ENABLE_V4L2
++# MOCHA-A13 (28-11): el camino de snoop V4L2 exige /etc/bluetooth/bt_stack.conf, que no existe
++# en este arbol, y main() sale con UIM_FAIL si no lo puede leer:
++#   E brcm-uim: vnd_load_conf file >/etc/bluetooth/bt_stack.conf< not found
++# Al morir uim, nadie instala ni mantiene el line discipline del transporte COMPARTIDO del combo
++# BCM4350 (ttyTHS2 multiplexa HCI con FM/UIM), y la apertura del puerto de Bluetooth fallaba en el
++# kernel con
++#   E (btdrv) : brcm_bt_drv_open  st_register failed -22
++#   E (brcmldisc)ERR: brcm_sh_ldisc_stop  timed out waiting for ldisc to be un-installed
++# (antes de esto ya habiamos arreglado el DAC del nodo, que era el primer muro:
++# /dev/brcm_bt_drv estaba crw------- root root porque el ueventd.tn8.rc de A13 no se lee).
++# Se apaga el snoop: en v4l2_cfg.h V4L2_SNOOP_ENABLE vale TRUE por defecto ("set this to false for
++# production release") y ademas no queremos NADA de V4L2 en este puerto. */
++LOCAL_CFLAGS += -DV4L2_SNOOP_ENABLE=0
++# DBG_V4L2_DRIVERS se queda como en stock (TRUE): si se apaga quedan sin usar bt_dbg_cfg_string y
++# fm_dbg_cfg_string y -Werror,-Wunused-variable tumba la compilacion de uim.c.
+ LOCAL_SHARED_LIBRARIES:= libnetutils libcutils liblog
+ 
+ SYSFS_PREFIX := "/sys/bus/platform/drivers/bcm_ldisc/bcmbt_ldisc.93/"
 diff --git a/fmradio.v4l2-fm/Android.mk b/fmradio.v4l2-fm/Android.mk
 index 5287592..73e2d1d 100644
 --- a/fmradio.v4l2-fm/Android.mk

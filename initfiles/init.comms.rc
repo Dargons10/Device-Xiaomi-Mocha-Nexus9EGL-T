@@ -76,30 +76,32 @@ service dns_masq /system/bin/dnsmasq --no-daemon --no-resolv --no-poll --dhcp-op
     oneshot
 
 # Owns ttyTHS2 for the Broadcom Bluetooth/FM shared transport.
-# MOCHA-A13 (28-11): en A13 este blob sale con status 255 y, al ser un servicio normal de
-# la clase late_start, init lo relanza cada ~5 s por todo el arranque (16+ veces). Ese
-# crash-loop no es inocuo: cada intento vuelve a tocar el rfkill/UART del combo BCM4350 y
-# coincide con los "wl_notify_connect_status: link down ... reason=2" que cortan una
-# conexion Wi-Fi YA asociada y con IP (15:52:48.7 reinicio de uim -> 15:52:50.1
-# deauth locally_generated=1 -> ConnectivityService CONNECTING->DISCONNECTED), ademas de
-# enlentecer el arranque del stack BT. Ahora solo se arranca cuando el HAL de Bluetooth
-# arranca (es decir, cuando el usuario enciende BT), y `oneshot` evita que init lo relance
-# en bucle si vuelve a fallar.
-# PENDIENTE: por que sale con 255 (el blob no imprime error; hace falta strace o el fuente
-# de UIM de Broadcom). Mientras, no debe tumbar Wi-Fi ni BT.
+# MOCHA-A13 (28-11 20:29): uim NO es un servicio de una pasada. main() de
+# hardware/broadcom/fm/brcm-uim-sysfs/uim.c acaba en un bucle de polling sobre el sysfs "install"
+# del rfkill, y es el que INSTALA y MANTIENE el line discipline del transporte COMPARTIDO del combo
+# BCM4350 (ttyTHS2 multiplexa HCI con FM/UIM). Si uim no esta vivo el kernel no puede registrar el
+# ldisc y el puerto de Bluetooth no se abre:
+#   E (brcmldisc)ERR: brcm_sh_ldisc_stop   timed out waiting for ldisc to be un-installed
+#   E (btdrv) : brcm_bt_drv_open  st_register failed -22
+#   E android.hardware.bluetooth@1.1-impl: VendorInterface -> Unable to call
+#     initializationComplete(ERR)     -> el stack de Bluetooth aborta en bucle.
+# Por que moria, medido en la misma sesion: con V4L2_SNOOP_ENABLE=TRUE (defecto en
+# include/v4l2_cfg.h, "set this to false for production release") main() exige
+# /etc/bluetooth/bt_stack.conf y sale con UIM_FAIL si no puede leerlo, y ese fichero no existe en
+# este arbol:
+#   E brcm-uim: vnd_load_conf file >/etc/bluetooth/bt_stack.conf< not found
+# El fix de verdad esta en el parche de hardware/broadcom/fm (-DV4L2_SNOOP_ENABLE=0
+# -DDBG_V4L2_DRIVERS=0), que ademas deja el puerto sin ninguna pieza V4L2, que es la politica aqui.
+# Se devuelve uim a service normal (sin "disabled" y sin "oneshot"): init lo relanza si cae, y el
+# transporte queda instalado antes de que el HAL @1.1 perezoso abra el puerto. El crash-loop de 16+
+# relanzamientos que veiamos era la falta del conf, no el servicio en si.
 service uim /vendor/bin/brcm-uim-sysfs
     class late_start
     user root
     group bluetooth net_bt
-    disabled
-    oneshot
 
 # El HAL @1.1 se levanta cuando se enciende Bluetooth: ahi tiene sentido inicializar el
 # transporte UIM del combo BCM4350 (antes, no hace falta y estorba).
 on property:init.svc.vendor.bluetooth-1-1=running
     start uim
 
-# TEMPORAL (diagnostico, quitar cuando se resuelva): el blob brcm-uim-sysfs sale con status 255
-# sin imprimir motivo. Se vuelve a ejecutar a mano con la salida a un fichero legible desde TWRP.
-on property:sys.boot_completed=1
-    exec -- /system/bin/sh -c "/vendor/bin/brcm-uim-sysfs > /data/local/tmp/uim.log 2>&1 || echo uim-fallo >> /data/local/tmp/uim.log"
