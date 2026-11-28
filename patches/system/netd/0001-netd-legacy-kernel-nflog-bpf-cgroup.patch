@@ -207,20 +207,24 @@ index e9ef0912..b04e00a8 100644
      // Map IP address to the list of active interfaces (ifIndex) that have that address.
      // Also contains IP addresses configured on interfaces that have not been added to any network.
 diff --git a/server/StrictController.cpp b/server/StrictController.cpp
-index 855bedbd..979bbb79 100644
+index 855bedbd..3e9d904e 100644
 --- a/server/StrictController.cpp
 +++ b/server/StrictController.cpp
-@@ -74,11 +74,11 @@ int StrictController::setupIptablesHooks(void) {
+@@ -74,11 +74,15 @@ int StrictController::setupIptablesHooks(void) {
  
      // Chain triggered when cleartext socket detected and penalty is log
      CMD_V4V6("-A %s -j CONNMARK --or-mark %s", LOCAL_PENALTY_LOG, connmarkFlagAccept);
 -    CMD_V4V6("-A %s -j NFLOG --nflog-group 0", LOCAL_PENALTY_LOG);
-+    CMD_V4V6("-A %s -j NFLOG", LOCAL_PENALTY_LOG);
++    /* MOCHA-A13 (28-11 20:25): el kernel 3.10 de Tegra K1 no trae el target NFLOG
++     * (CONFIG_NETFILTER_XT_TARGET_NFLOG sin compilar), y el "Couldn't find target `NFLOG'"
++     * reventaba iptables-restore ("Error occurred at line: 146") en las cadenas st_* de
++     * StrictController. Se retira el salto a NFLOG: la marca CONNMARK y el REJECT de debajo
++     * siguen igual, solo perdemos el registro del paquete en el log de red. */
  
      // Chain triggered when cleartext socket detected and penalty is reject
      CMD_V4V6("-A %s -j CONNMARK --or-mark %s", LOCAL_PENALTY_REJECT, connmarkFlagReject);
 -    CMD_V4V6("-A %s -j NFLOG --nflog-group 0", LOCAL_PENALTY_REJECT);
-+    CMD_V4V6("-A %s -j NFLOG", LOCAL_PENALTY_REJECT);
++    /* MOCHA-A13: mismo motivo, target NFLOG inexistente en este kernel. */
      CMD_V4V6("-A %s -j REJECT", LOCAL_PENALTY_REJECT);
  
      // We use a high-order mark bit to keep track of connections that we've already resolved.
