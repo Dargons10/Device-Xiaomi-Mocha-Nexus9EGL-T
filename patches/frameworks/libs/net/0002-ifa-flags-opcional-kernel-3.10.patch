@@ -1,0 +1,34 @@
+diff --git a/common/device/com/android/net/module/util/netlink/RtNetlinkAddressMessage.java b/common/device/com/android/net/module/util/netlink/RtNetlinkAddressMessage.java
+index f7b0d02f..6c436bbe 100644
+--- a/common/device/com/android/net/module/util/netlink/RtNetlinkAddressMessage.java
++++ b/common/device/com/android/net/module/util/netlink/RtNetlinkAddressMessage.java
+@@ -114,10 +114,25 @@ public class RtNetlinkAddressMessage extends NetlinkMessage {
+         // and will overwrite the flags set above.
+         byteBuffer.position(baseOffset);
+         nlAttr = StructNlAttr.findNextAttrOfType(IFA_FLAGS, byteBuffer);
+-        if (nlAttr == null) return null;
+-        final Integer value = nlAttr.getValueAsInteger();
+-        if (value == null) return null;
+-        addrMsg.mFlags = value;
++        /* MOCHA-A13 (28-11 22:4x, WI-FI): esta era la causa por la que la Wi-Fi no acababa de
++         * conectarse nunca ("Obteniendo direccion IP" para siempre). IFA_FLAGS es un atributo netlink
++         * que se anadio en Linux 4.20 (rtnetlink: add IFA_FLAGS); el kernel 3.10 de la tableta no lo
++         * manda nunca. Aqui se exigia (if (nlAttr == null) return null) y, al devolver null,
++         * NetlinkMonitor registraba el mensaje como ilegible:
++         *   IpClient.wlan0: [NetlinkTracker/wlan0] ERROR unparsable netlink msg:
++         *       5000000015000000...0218800006000000 08000100C0A801BC 08000200C0A801BC
++         *       08000400C0A801FF 0A000300"wlan0" 14000600...   <- RTM_NEWADDR/RTM_DELADDR con la IP
++         * o sea IpClient nunca llegaba a ver la direccion programada en wlan0, su LinkProperties
++         * quedaba con "Address: <none>", la provision L3 no se daba por terminada,
++         * ConnectivityService mantenia la red en CONNECTING y terminaba por desmontarla
++         * ("CTRL-EVENT-DISCONNECTED ... reason=3 locally_generated=1") aunque el DHCP funcionara y
++         * la IP estuviera puesta (el PC la veia por ARP y respondia al ping).
++         * Se acepta la forma antigua: si no viene IFA_FLAGS, valen los 8 bits de ifa_flags del
++         * ifaddrmsg (que ya se copiaron arriba en mFlags). */
++        if (nlAttr != null) {
++            final Integer value = nlAttr.getValueAsInteger();
++            if (value != null) addrMsg.mFlags = value;
++        }
+ 
+         return addrMsg;
+     }

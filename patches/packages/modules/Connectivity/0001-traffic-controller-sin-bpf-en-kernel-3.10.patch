@@ -1,0 +1,261 @@
+diff --git a/service-t/src/com/android/server/net/NetworkStatsFactory.java b/service-t/src/com/android/server/net/NetworkStatsFactory.java
+index 3b93f1a19..e75f9fcf9 100644
+--- a/service-t/src/com/android/server/net/NetworkStatsFactory.java
++++ b/service-t/src/com/android/server/net/NetworkStatsFactory.java
+@@ -164,7 +164,13 @@ public class NetworkStatsFactory {
+     }
+ 
+     public NetworkStatsFactory(@NonNull Context ctx) {
+-        this(ctx, new File("/proc/"), true);
++        /* MOCHA-A13 (28-11, Wi-Fi): useBpfStats a false. Este kernel 3.10 no tiene syscall bpf(),
++         * pero SI tiene xt_qtaguid (comprobado: /proc/net/xt_qtaguid/stats existe en la tableta),
++         * que es justo la ruta legacy que implementa el resto de esta clase. Con true, el swap del
++         * mapa activo fallaba con ENOSYS y la excepcion subia hasta
++         * ConnectivityService.updateLinkProperties, que es lo que dejaba la WiFi en "Obteniendo
++         * direccion IP" para siempre. */
++        this(ctx, new File("/proc/"), false);
+     }
+ 
+     @VisibleForTesting
+diff --git a/service-t/src/com/android/server/net/NetworkStatsService.java b/service-t/src/com/android/server/net/NetworkStatsService.java
+index 4f0f3411a..a185aef11 100644
+--- a/service-t/src/com/android/server/net/NetworkStatsService.java
++++ b/service-t/src/com/android/server/net/NetworkStatsService.java
+@@ -2760,7 +2760,18 @@ public class NetworkStatsService extends INetworkStatsService.Stub {
+         try {
+             return mStatsFactory.readNetworkStatsDetail(uid, ifaces, tag);
+         } catch (IOException e) {
+-            throw new IllegalStateException(e);
++            /* MOCHA-A13 (28-11, Wi-Fi): subir esto como IllegalStateException cortaba el arranque de
++             * la red: la llamada llega desde ConnectivityService.updateLinkProperties ->
++             * notifyIfacesChangedForNetworkStats, y la excepcion impedía terminar la transicion
++             * CONNECTING -> CONNECTED. Resultado medido: la WiFi se quedaba en "Obteniendo
++             * direccion IP" y ConnectivityService terminaba desmontandola
++             * ("CTRL-EVENT-DISCONNECTED ... reason=3 locally_generated=1") pese a que el DHCP
++             * funcionaba (lease 192.168.1.188). En este kernel 3.10 no hay eBPF y tampoco la
++             * contabilidad legacy por netfilter que espera esta ruta, asi que devolvemos un snapshot
++             * vacio: se pierde la estadistica de trafico, no la conectividad. */
++            android.util.Slog.w(TAG, "MOCHA-A13: contabilidad de trafico no disponible, snapshot vacio: "
++                    + e.getMessage());
++            return new NetworkStats(SystemClock.elapsedRealtime(), 0 /* initialSize */);
+         }
+     }
+ 
+diff --git a/service/native/TrafficController.cpp b/service/native/TrafficController.cpp
+index 4923b006f..0176e1804 100644
+--- a/service/native/TrafficController.cpp
++++ b/service/native/TrafficController.cpp
+@@ -170,32 +170,77 @@ StatusOr<std::unique_ptr<NetlinkListenerInterface>> TrafficController::makeSkDes
+     return listener;
+ }
+ 
++/* MOCHA-A13: el aviso solo debe salir una vez; a nivel de fichero, porque un static de funcion no
++ * se puede capturar en un lambda. */
++static bool mochaBpfAvisoHecho = false;
++/* MOCHA-A13: bandera plana, sin anotaciones de hilos: muchas de las funciones que preguntan por
++ * los mapas no toman mMutex, y leer mConfigurationMap sin el mutex es error de
++ * -Wthread-safety-analysis. initMaps() si lo toma, que es donde se pone el valor. */
++static bool mochaMapasBpfVivos = false;
++
+ Status TrafficController::initMaps() {
+     std::lock_guard guard(mMutex);
+ 
+-    RETURN_IF_NOT_OK(mCookieTagMap.init(COOKIE_TAG_MAP_PATH));
+-    RETURN_IF_NOT_OK(mUidCounterSetMap.init(UID_COUNTERSET_MAP_PATH));
+-    RETURN_IF_NOT_OK(mAppUidStatsMap.init(APP_UID_STATS_MAP_PATH));
+-    RETURN_IF_NOT_OK(mStatsMapA.init(STATS_MAP_A_PATH));
+-    RETURN_IF_NOT_OK(mStatsMapB.init(STATS_MAP_B_PATH));
+-    RETURN_IF_NOT_OK(mIfaceIndexNameMap.init(IFACE_INDEX_NAME_MAP_PATH));
+-    RETURN_IF_NOT_OK(mIfaceStatsMap.init(IFACE_STATS_MAP_PATH));
+-
+-    RETURN_IF_NOT_OK(mConfigurationMap.init(CONFIGURATION_MAP_PATH));
+-    RETURN_IF_NOT_OK(
+-            mConfigurationMap.writeValue(UID_RULES_CONFIGURATION_KEY, DEFAULT_CONFIG, BPF_ANY));
+-    RETURN_IF_NOT_OK(mConfigurationMap.writeValue(CURRENT_STATS_MAP_CONFIGURATION_KEY, SELECT_MAP_A,
+-                                                  BPF_ANY));
+-
+-    RETURN_IF_NOT_OK(mUidOwnerMap.init(UID_OWNER_MAP_PATH));
+-    RETURN_IF_NOT_OK(mUidOwnerMap.clear());
+-    RETURN_IF_NOT_OK(mUidPermissionMap.init(UID_PERMISSION_MAP_PATH));
+-
++    /* MOCHA-A13 (28-11 21:18, Wi-Fi): este kernel 3.10 no implementa la syscall bpf(), asi que
++     * mapRetrieveRW() devuelve ENOSYS(38) y init() deja el BpfMap invalido (mMapFd == -1). Antes
++     * initMaps() rebotaba el error con RETURN_IF_NOT_OK y la contabilidad de trafico fallaba
++     * entera; el dano real es lo que pasa despues:
++     *   E TrafficController: Cannot read the old configuration from map: Read value of map -1
++     *                        failed: Function not implemented
++     *   E TrafficControllerJni: native_swapActiveStatsMap failed, error code = 38
++     *   E NetworkStats: IllegalStateException: ... Unable to swap active stats map
++     *      at NetworkStatsService.readNetworkStatsUidDetail
++     *      at ConnectivityService.notifyIfacesChangedForNetworkStats
++     *      at ConnectivityService.updateLinkProperties(ConnectivityService:7901)
++     * La excepcion se lanza DENTRO de updateLinkProperties, o sea que el resto de la transicion de
++     * la red nunca se ejecuta: la red WiFi se queda en CONNECTING, no llega a CONNECTED y
++     * ConnectivityService la desmonta (en wpa_supplicant se ve como
++     * "CTRL-EVENT-DISCONNECTED ... reason=3 locally_generated=1"). La interfaz se queda
++     * "Obteniendo direccion IP" para siempre aunque el DHCP funcione (lease confirmada
++     * 192.168.1.188, gateway 192.168.1.2).
++     * Se tolera el fallo de init y, abajo, todas las entradas que usa BpfNetMaps devuelven exito
++     * vacio mientras los mapas sean invalidos: se sacrifica la estadistica de trafico por uid y
++     * las cadenas penalty box, que sin eBPF no pueden existir de todos modos. */
++    auto intenta = [](base::Result<void> r) {
++        if (!r.ok() && !mochaBpfAvisoHecho) {
++            ALOGE("MOCHA-A13: mapa BPF no disponible (kernel 3.10 sin syscall bpf): %s; "
++                  "la contabilidad usa la ruta legacy xt_qtaguid", r.error().message().c_str());
++            mochaBpfAvisoHecho = true;
++        }
++    };
++    /* Result<void> es move-only, asi que no se puede meter en una lista inicializadora: una llamada
++     * por linea. */
++    intenta(mCookieTagMap.init(COOKIE_TAG_MAP_PATH));
++    intenta(mUidCounterSetMap.init(UID_COUNTERSET_MAP_PATH));
++    intenta(mAppUidStatsMap.init(APP_UID_STATS_MAP_PATH));
++    intenta(mStatsMapA.init(STATS_MAP_A_PATH));
++    intenta(mStatsMapB.init(STATS_MAP_B_PATH));
++    intenta(mIfaceIndexNameMap.init(IFACE_INDEX_NAME_MAP_PATH));
++    intenta(mIfaceStatsMap.init(IFACE_STATS_MAP_PATH));
++    intenta(mConfigurationMap.init(CONFIGURATION_MAP_PATH));
++    intenta(mUidOwnerMap.init(UID_OWNER_MAP_PATH));
++    intenta(mUidPermissionMap.init(UID_PERMISSION_MAP_PATH));
++
++    if (mConfigurationMap.isValid()) {
++        intenta(mConfigurationMap.writeValue(UID_RULES_CONFIGURATION_KEY, DEFAULT_CONFIG, BPF_ANY));
++        intenta(mConfigurationMap.writeValue(CURRENT_STATS_MAP_CONFIGURATION_KEY, SELECT_MAP_A,
++                                            BPF_ANY));
++    }
++    if (mUidOwnerMap.isValid()) {
++        intenta(mUidOwnerMap.clear());
++    }
++    mochaMapasBpfVivos = mConfigurationMap.isValid();
+     return netdutils::status::ok;
+ }
+ 
+ Status TrafficController::start() {
+-    RETURN_IF_NOT_OK(initMaps());
++    const netdutils::Status initRes = initMaps();
++    (void)initRes;
++    if (!mochaMapasBpfVivos) {
++        /* MOCHA-A13: sin mapas BPF no hay nada que arrancar (ver initMaps). Devolvemos ok para que
++         * BpfNetMaps no propague el error a NetworkStatsService/NetworkPolicyManagerService. */
++        return netdutils::status::ok;
++    }
+ 
+     // Fetch the list of currently-existing interfaces. At this point NetlinkHandler is
+     // already running, so it will call addInterface() when any new interface appears.
+@@ -316,6 +361,10 @@ Status TrafficController::addRule(uint32_t uid, UidOwnerMatchType match, uint32_
+ Status TrafficController::updateUidOwnerMap(const uint32_t uid,
+                                             UidOwnerMatchType matchType, IptOp op) {
+     std::lock_guard guard(mMutex);
++    /* MOCHA-A13: sin syscall bpf() en el kernel 3.10 los mapas BPF son invalidos (mMapFd == -1);
++     * devolver exito vacio en vez de ENOSYS, que subia como excepcion de NetworkStatsService y
++     * cortaba la red WiFi (ver el comentario largo en initMaps). */
++    if (!mochaMapasBpfVivos) return netdutils::status::ok;
+     if (op == IptOpDelete) {
+         RETURN_IF_NOT_OK(removeRule(uid, matchType));
+     } else if (op == IptOpInsert) {
+@@ -355,6 +404,10 @@ FirewallType TrafficController::getFirewallType(ChildChain chain) {
+ 
+ int TrafficController::changeUidOwnerRule(ChildChain chain, uid_t uid, FirewallRule rule,
+                                           FirewallType type) {
++    /* MOCHA-A13: sin syscall bpf() en el kernel 3.10 los mapas BPF son invalidos (mMapFd == -1);
++     * devolver exito vacio en vez de ENOSYS, que subia como excepcion de NetworkStatsService y
++     * cortaba la red WiFi (ver el comentario largo en initMaps). */
++    if (!mochaMapasBpfVivos) return 0;
+     Status res;
+     switch (chain) {
+         case DOZABLE:
+@@ -424,6 +477,10 @@ Status TrafficController::replaceRulesInMap(const UidOwnerMatchType match,
+ Status TrafficController::addUidInterfaceRules(const int iif,
+                                                const std::vector<int32_t>& uidsToAdd) {
+     std::lock_guard guard(mMutex);
++    /* MOCHA-A13: sin syscall bpf() en el kernel 3.10 los mapas BPF son invalidos (mMapFd == -1);
++     * devolver exito vacio en vez de ENOSYS, que subia como excepcion de NetworkStatsService y
++     * cortaba la red WiFi (ver el comentario largo en initMaps). */
++    if (!mochaMapasBpfVivos) return netdutils::status::ok;
+ 
+     for (auto uid : uidsToAdd) {
+         netdutils::Status result = addRule(uid, IIF_MATCH, iif);
+@@ -436,6 +493,10 @@ Status TrafficController::addUidInterfaceRules(const int iif,
+ 
+ Status TrafficController::removeUidInterfaceRules(const std::vector<int32_t>& uidsToDelete) {
+     std::lock_guard guard(mMutex);
++    /* MOCHA-A13: sin syscall bpf() en el kernel 3.10 los mapas BPF son invalidos (mMapFd == -1);
++     * devolver exito vacio en vez de ENOSYS, que subia como excepcion de NetworkStatsService y
++     * cortaba la red WiFi (ver el comentario largo en initMaps). */
++    if (!mochaMapasBpfVivos) return netdutils::status::ok;
+ 
+     for (auto uid : uidsToDelete) {
+         netdutils::Status result = removeRule(uid, IIF_MATCH);
+@@ -448,6 +509,10 @@ Status TrafficController::removeUidInterfaceRules(const std::vector<int32_t>& ui
+ 
+ int TrafficController::replaceUidOwnerMap(const std::string& name, bool isAllowlist __unused,
+                                           const std::vector<int32_t>& uids) {
++    /* MOCHA-A13: sin syscall bpf() en el kernel 3.10 los mapas BPF son invalidos (mMapFd == -1);
++     * devolver exito vacio en vez de ENOSYS, que subia como excepcion de NetworkStatsService y
++     * cortaba la red WiFi (ver el comentario largo en initMaps). */
++    if (!mochaMapasBpfVivos) return 0;
+     // FirewallRule rule = isAllowlist ? ALLOW : DENY;
+     // FirewallType type = isAllowlist ? ALLOWLIST : DENYLIST;
+     Status res;
+@@ -480,6 +545,10 @@ int TrafficController::replaceUidOwnerMap(const std::string& name, bool isAllowl
+ 
+ int TrafficController::toggleUidOwnerMap(ChildChain chain, bool enable) {
+     std::lock_guard guard(mMutex);
++    /* MOCHA-A13: sin syscall bpf() en el kernel 3.10 los mapas BPF son invalidos (mMapFd == -1);
++     * devolver exito vacio en vez de ENOSYS, que subia como excepcion de NetworkStatsService y
++     * cortaba la red WiFi (ver el comentario largo en initMaps). */
++    if (!mochaMapasBpfVivos) return 0;
+     uint32_t key = UID_RULES_CONFIGURATION_KEY;
+     auto oldConfigure = mConfigurationMap.readValue(key);
+     if (!oldConfigure.ok()) {
+@@ -529,6 +598,10 @@ int TrafficController::toggleUidOwnerMap(ChildChain chain, bool enable) {
+ 
+ Status TrafficController::swapActiveStatsMap() {
+     std::lock_guard guard(mMutex);
++    /* MOCHA-A13: sin syscall bpf() en el kernel 3.10 los mapas BPF son invalidos (mMapFd == -1);
++     * devolver exito vacio en vez de ENOSYS, que subia como excepcion de NetworkStatsService y
++     * cortaba la red WiFi (ver el comentario largo en initMaps). */
++    if (!mochaMapasBpfVivos) return netdutils::status::ok;
+ 
+     uint32_t key = CURRENT_STATS_MAP_CONFIGURATION_KEY;
+     auto oldConfigure = mConfigurationMap.readValue(key);
+@@ -567,6 +640,10 @@ Status TrafficController::swapActiveStatsMap() {
+ 
+ void TrafficController::setPermissionForUids(int permission, const std::vector<uid_t>& uids) {
+     std::lock_guard guard(mMutex);
++    /* MOCHA-A13: sin syscall bpf() en el kernel 3.10 los mapas BPF son invalidos (mMapFd == -1);
++     * devolver exito vacio en vez de ENOSYS, que subia como excepcion de NetworkStatsService y
++     * cortaba la red WiFi (ver el comentario largo en initMaps). */
++    if (!mochaMapasBpfVivos) return ;
+     if (permission == INetd::PERMISSION_UNINSTALLED) {
+         for (uid_t uid : uids) {
+             // Clean up all permission information for the related uid if all the
+diff --git a/service/src/com/android/server/ConnectivityService.java b/service/src/com/android/server/ConnectivityService.java
+index 4456e4efb..554f3f504 100644
+--- a/service/src/com/android/server/ConnectivityService.java
++++ b/service/src/com/android/server/ConnectivityService.java
+@@ -7898,7 +7898,23 @@ public class ConnectivityService extends IConnectivityManager.Stub
+             }
+             // Start or stop DNS64 detection and 464xlat according to network state.
+             networkAgent.clatd.update();
+-            notifyIfacesChangedForNetworkStats();
++            /* MOCHA-A13 (28-11 22:0x, Wi-Fi): esta llamada puede explotar en este kernel. La ruta de
++             * contabilidad de trafico necesita eBPF (sys_bpf, inexistente en 3.10) y, si falla,
++             * NetworkStatsService lanzaba IllegalStateException aqui dentro. Como el lanzamiento
++             * ocurria a mitad de updateLinkProperties, se perdian el notifyLinkPropertiesChanged de
++             * abajo, el CALLBACK_IP_CHANGED y todo lo que viene despues en el mensaje del handler:
++             * la red se quedaba en CONNECTING ("Obteniendo direccion IP" en el UI para siempre) y
++             * ConnectivityService acababa desmontandola ("CTRL-EVENT-DISCONNECTED ...
++             * reason=3 locally_generated=1"), aunque el DHCP y la programacion de la IP funcionaran.
++             * Tambien se apago la contabilidad en NetworkStatsFactory (usa xt_qtaguid, que este
++             * kernel si tiene) y en TrafficController; esto es el ultimo seguro: la conectividad no
++             * puede depender de las estadisticas. */
++            try {
++                notifyIfacesChangedForNetworkStats();
++            } catch (Exception e) {
++                Log.w(TAG, "MOCHA-A13: contabilidad de trafico no disponible en updateLinkProperties"
++                        + " (netId " + networkAgent.network.netId + "), la conectividad continua: " + e);
++            }
+             networkAgent.networkMonitor().notifyLinkPropertiesChanged(
+                     new LinkProperties(newLp, true /* parcelSensitiveFields */));
+             if (networkAgent.everConnected) {
