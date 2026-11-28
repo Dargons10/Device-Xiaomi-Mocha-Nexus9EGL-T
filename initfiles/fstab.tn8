@@ -1,4 +1,11 @@
 # Android fstab file.
+# MOCHA-A13: fuera "encryptable=/dev/block/.../MDA" de la linea de /data. Desde A11 el
+# fs_mgr de Android rechaza el flag "encryptable" si la entrada no es voldmanaged
+# (fs_mgr_fstab.cpp: "FDE is no longer supported; 'encryptable' can only be used for
+# adoptable storage" -> return false), y eso invalida el fstab COMPLETO: init no monta
+# /data y no dispara post-fs-data (sin /data/local/tmp, /data/misc/logd ni tombstones).
+# En recovery no se notaba porque el parser se salta el chequeo si existe
+# /system/bin/recovery. El cifrado tipo FDE ya no existe; /data monta sin cifrar.
 #<src>                                                  <mnt_point>         <type>    <mnt_flags>                                                                         <fs_mgr_flags>
 # The filesystem that contains the filesystem checker binary (typically /system) cannot
 # specify MF_CHECK, and must come before any filesystems that do specify MF_CHECK
@@ -7,7 +14,7 @@
 /dev/block/platform/sdhci-tegra.3/by-name/CAC           /cache              ext4      noatime,nosuid,nodev,data=ordered                    wait,formattable
 /dev/block/platform/sdhci-tegra.3/by-name/LNX           /boot               emmc      defaults                                               defaults
 /dev/block/platform/sdhci-tegra.3/by-name/MSC           /misc               emmc      defaults                                               defaults
-/dev/block/platform/sdhci-tegra.3/by-name/UDA           /data               ext4      noatime,nosuid,nodev,data=ordered                    wait,check,formattable,encryptable=/dev/block/platform/sdhci-tegra.3/by-name/MDA,reservedsize=128M
+/dev/block/platform/sdhci-tegra.3/by-name/UDA           /data               ext4      noatime,nosuid,nodev,data=ordered                    wait,check,formattable,reservedsize=128M
 /dev/block/platform/sdhci-tegra.3/by-name/USP           /staging            emmc      defaults                                               defaults
 /dev/block/platform/sdhci-tegra.3/by-name/MDA           /metadata           emmc      defaults                                               defaults
 /dev/block/platform/sdhci-tegra.3/by-name/SOS           /recovery           emmc      defaults                                               defaults

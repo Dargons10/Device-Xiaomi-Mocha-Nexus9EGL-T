@@ -76,9 +76,17 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/bluetooth/bt_vendor.conf:system/etc/bluetooth/bt_vendor.conf \
     $(LOCAL_PATH)/initfiles/bt_loader.sh:system/bin/bt_loader.sh
 
+# MOCHA-A13: el stack de Bluetooth de A13 (packages/modules/Bluetooth/system/gd/hal/
+# hci_hal_android_hidl.cc:217) pide SIEMPRE IBluetoothHci@1.1 y solo despues hace fallback a
+# 1.0. Si el manifest declara solo 1.0, hwservicemanager intenta arrancar el 1.1 como HAL
+# perezoso (>500 ms) y la alarma LOG_ALWAYS_FATAL de ese mismo fichero aborta com.android.bluetooth:
+# "Unable to get a Bluetooth service after 500ms, start the HAL before starting Bluetooth".
+# El servicio @1.1 de AOSP (hardware/interfaces/bluetooth/1.1/default) enlaza nuestro
+# @1.0-impl (el de siempre, que carga libbt-vendor de Broadcom), asi que se sube solo el
+# servicio y la declaracion del manifest; el vendor blob no cambia.
 PRODUCT_PACKAGES += \
     android.hardware.bluetooth@1.0-impl \
-    android.hardware.bluetooth@1.0-service \
+    android.hardware.bluetooth@1.1-service \
     libbt-vendor
 
 # Camera
@@ -410,9 +418,21 @@ PRODUCT_PACKAGES += \
 PRODUCT_PACKAGES += \
     android.hardware.usb@1.0-service.basic
 
-# Use legacy ADB USB support
-PRODUCT_PROPERTY_OVERRIDES += \
-    ro.adb.nonblocking_ffs=false
+# ==== MOCHA-A13: nota sobre adb por USB ==============================
+# El adbd de A12/A13 (packages/modules/adb/daemon/usb.cpp) SOLO sabe hablar con el
+# gadget por AIO (io_submit sobre /dev/usb-ffs/adb/ep{0,1,2}). El f_fs de este kernel
+# 3.10 (drivers/usb/gadget/f_fs.c: ffs_epfile_operations) no define .aio_read/.aio_write,
+# solo .read/.write -> io_submit devuelve EINVAL y adbd cierra el transporte
+# ("UsbFfs: connection terminated: failed to submit read: Invalid argument"); el host
+# enumerate el gadget pero ve el equipo como "offline" (por eso el adb de TWRP, que usa
+# lecturas sincronas, si funciona).
+# La propiedad ro.adb.nonblocking_ffs del A9/A10 ya NO existe en A13, asi que se quito.
+# Opciones pendientes para adb por USB:
+#   1) retropalpar al kernel el soporte AIO de f_fs (es lo que hicieron los puertos de
+#      dispositivos legacy: ffs_epfile_io(struct file*, struct ffs_io_data*) + is_aio), o
+#   2) parchear adbd para usar read/write sincronos en el endpoint.
+# Mientras tanto se habilita adb por TCP en init.tn8.rc (no pasa por f_fs).
+# =====================================================================
 
 # Vibrator
 PRODUCT_PACKAGES += \
@@ -451,6 +471,7 @@ PRODUCT_PACKAGES += \
     Camera2
 
 # Vendor security patch level
+
 PRODUCT_PROPERTY_OVERRIDES += \
     ro.lineage.build.vendor_security_patch=2018-01-05 \
     ro.vendor.build.security_patch=2018-01-05
@@ -475,7 +496,6 @@ PRODUCT_PACKAGES := $(filter-out \
     camera.device@1.0-impl \
     camera.tegra \
     camera.mocha \
-    libshim_camera \
     libbeautify \
     libmocha_cpp_shim \
 , $(PRODUCT_PACKAGES))

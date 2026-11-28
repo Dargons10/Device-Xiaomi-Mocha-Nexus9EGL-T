@@ -848,10 +848,35 @@ index 4092c1a37..6d50fdff6 100644
    ]
  }
 diff --git a/rootdir/init.rc b/rootdir/init.rc
-index 2b53d883e..a3e732d86 100644
+index 2b53d883e..253e5bc65 100644
 --- a/rootdir/init.rc
 +++ b/rootdir/init.rc
-@@ -97,36 +97,8 @@ on init
+@@ -13,6 +13,15 @@ import /system/etc/init/hw/init.${ro.zygote}.rc
+ 
+ # Cgroups are mounted right before early-init using list from /etc/cgroups.json
+ on early-init
++    # ==== MOCHA-A13: logcat persistente (permanente en este puerto) =========
++    # El adb por USB no funciona en A12/A13 con este kernel: el adbd de A12+ solo habla con
++    # el gadget por AIO y el f_fs de 3.10 no define .aio_read (ver nota en mocha.mk). Sin
++    # adb, el unico modo de ver un arranque es desde fichero: logd deja logcat rodando en
++    # /data/misc/logd/logcat (4 x 4 MB) y el DT ademas vuelca /cache/boot_log.txt durante la
++    # bootanimation (initfiles/init.tegra.rc).
++    setprop persist.logd.logpersistd logcatd
++    setprop persist.logd.logpersistd.count 4
++    setprop persist.logd.logpersistd.size 4
+     # Disable sysrq from keyboard
+     write /proc/sys/kernel/sysrq 0
+ 
+@@ -91,42 +100,16 @@ on init
+ 
+     # Mix device-specific information into the entropy pool
+     copy /proc/cmdline /dev/urandom
+-    copy /system/etc/prop.default /dev/urandom
++    # MOCHA-A13: /system/etc/prop.default no se genera en este arbol y este copy termina con
++    # abort() de init (SIGABRT) -> se comenta. La entropia ya se mezcla con la linea anterior.
++    #copy /system/etc/prop.default /dev/urandom
+ 
+     symlink /proc/self/fd/0 /dev/stdin
      symlink /proc/self/fd/1 /dev/stdout
      symlink /proc/self/fd/2 /dev/stderr
  
@@ -890,7 +915,7 @@ index 2b53d883e..a3e732d86 100644
  
      # cpuctl hierarchy for devices using utilclamp
      mkdir /dev/cpuctl/foreground
-@@ -184,8 +156,7 @@ on init
+@@ -184,8 +167,7 @@ on init
      chown system system /dev/cpuctl/nnapi-hal/cgroup.procs
      chmod 0664 /dev/cpuctl/nnapi-hal/tasks
      chmod 0664 /dev/cpuctl/nnapi-hal/cgroup.procs
@@ -900,7 +925,7 @@ index 2b53d883e..a3e732d86 100644
  
      # Create a cpu group for camera daemon processes
      mkdir /dev/cpuctl/camera-daemon
-@@ -195,43 +166,17 @@ on init
+@@ -195,43 +177,17 @@ on init
      chmod 0664 /dev/cpuctl/camera-daemon/tasks
      chmod 0664 /dev/cpuctl/camera-daemon/cgroup.procs
  
@@ -955,7 +980,7 @@ index 2b53d883e..a3e732d86 100644
  
      restorecon_recursive /mnt
  
-@@ -329,70 +274,9 @@ on init
+@@ -329,70 +285,9 @@ on init
      # /proc/net/fib_trie leaks interface IP addresses
      chmod 0400 /proc/net/fib_trie
  
@@ -1029,7 +1054,7 @@ index 2b53d883e..a3e732d86 100644
      chmod 0664 /dev/cpuset/foreground/cgroup.procs
      chmod 0664 /dev/cpuset/background/cgroup.procs
      chmod 0664 /dev/cpuset/system-background/cgroup.procs
-@@ -448,8 +332,7 @@ on init
+@@ -448,8 +343,7 @@ on init
      # This is used by Bionic to select optimized routines.
      write /dev/cpu_variant:${ro.bionic.arch} ${ro.bionic.cpu_variant}
      chmod 0444 /dev/cpu_variant:${ro.bionic.arch}
@@ -1039,6 +1064,16 @@ index 2b53d883e..a3e732d86 100644
  
      # Allow system processes to read / write power state.
      chown system system /sys/power/state
+@@ -1332,3 +1226,9 @@ on property:persist.device_config.mglru_native.lru_gen_config=core_and_nonleaf_y
+   write /sys/kernel/mm/lru_gen/enabled 5
+ on property:persist.device_config.mglru_native.lru_gen_config=all
+   write /sys/kernel/mm/lru_gen/enabled 7
++
++# ==== MOCHA-TRACE (temporal): volcado de estado para leer desde TWRP ====
++on post-fs-data
++    mkdir /data/misc/logd 0750 logd log
++    setprop logd.logpersistd.enable true
++
 diff --git a/rootdir/init.zygote32.rc b/rootdir/init.zygote32.rc
 index 2f0ec8a17..2c71070bc 100644
 --- a/rootdir/init.zygote32.rc

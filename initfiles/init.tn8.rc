@@ -100,3 +100,24 @@ on property:ro.radio.noril=true
 on property:sys.boot_completed=1
     exec -- /system/bin/settings put global device_provisioned 1
 
+# ==== MOCHA-A13: JIT de ART apagado (temporal, para poder arrancar) =========
+# system_server peta con SIGSEGV (null deref) en mspace_malloc <-
+# art::jit::JitMemoryRegion::AllocateCode: la creacion del mspace de la region de codigo
+# JIT falla en este kernel 3.10 de 32 bits y ART no comprueba el resultado.
+# AndroidRuntime traduce la propiedad a "-Xusejit:" (frameworks/base/core/jni/
+# AndroidRuntime.cpp:842) al arrancar la VM del zygote. Se pone con setprop en vez de en
+# build.prop porque build/make/target/product/runtime_libart.mk define
+# dalvik.vm.usejit=true despues (en build.prop gana la ultima linea).
+# Reactivar: quitar este bloque (es una mejora de rendimiento pendiente, no de arranque).
+on early-init
+    setprop dalvik.vm.usejit false
+# =============================================================================
+
+# ==== MOCHA-A13: adb por TCP (transporte de trabajo) =================
+# El adb por USB no funciona en A12/A13 con este kernel (el adbd solo usa AIO y el f_fs
+# de 3.10 no tiene .aio_read; ver nota en mocha.mk). El transporte TCP no pasa por f_fs:
+# con la tableta en la misma red que el PC, "adb connect <ip>:5555" da shell real.
+# (La IP aparece en Ajustes > Wi-Fi > red, o en el volcado /data/local/tmp/mocha/props*.txt.)
+on boot
+    setprop service.adb.tcp.port 5555
+# =====================================================================

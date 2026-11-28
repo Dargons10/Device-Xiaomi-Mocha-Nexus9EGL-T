@@ -728,6 +728,25 @@ index 57be686592..38d8a3cfae 100644
  };
  
  }; // namespace android
+diff --git a/services/gpuservice/gpuwork/GpuWork.cpp b/services/gpuservice/gpuwork/GpuWork.cpp
+index 974ae38b13..71f3480020 100644
+--- a/services/gpuservice/gpuwork/GpuWork.cpp
++++ b/services/gpuservice/gpuwork/GpuWork.cpp
+@@ -118,6 +118,14 @@ GpuWork::~GpuWork() {
+ }
+ 
+ void GpuWork::initialize() {
++    // MOCHA-A13 (Tegra K1, kernel 3.10): este kernel no tiene la syscall bpf() (ENOSYS) ni
++    // /sys/fs/bpf. El constructor de bpf::BpfMap aborta (SIGABRT) y gpuservice entra en
++    // crash-loop cada ~5 s. Sin BPF no hay trazado de trabajo de GPU: se sale limpio.
++    if (access("/sys/fs/bpf", F_OK) != 0) {
++        ALOGW("MOCHA: sin bpf()/bpffs en este kernel; gpuwork desactivado");
++        return;
++    }
++
+     // Make sure BPF programs are loaded.
+     bpf::waitForProgsLoaded();
+ 
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
 index 96b85d1d6f..21ddf89c5b 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp

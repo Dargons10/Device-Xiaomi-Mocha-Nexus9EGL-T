@@ -1,0 +1,19 @@
+diff --git a/common/native/bpf_headers/include/bpf/BpfMap.h b/common/native/bpf_headers/include/bpf/BpfMap.h
+index 2bee2ee4..75fe18f6 100644
+--- a/common/native/bpf_headers/include/bpf/BpfMap.h
++++ b/common/native/bpf_headers/include/bpf/BpfMap.h
+@@ -50,7 +50,13 @@ class BpfMap {
+     // flag must be within BPF_OBJ_FLAG_MASK, ie. 0, BPF_F_RDONLY, BPF_F_WRONLY
+     BpfMap<Key, Value>(const char* pathname, uint32_t flags) {
+         mMapFd.reset(mapRetrieve(pathname, flags));
+-        if (mMapFd < 0) abort();
++        // MOCHA-A13 (Tegra K1, kernel 3.10): aqui no hay syscall bpf() ni bpffs, asi que
++        // mapRetrieve() de SIEMPRE falla. AOSP aborta (SIGABRT) y tumba al llamador: en el
++        // arranque mataba system_server (libmeminfo Debug.getGpuTotalUsageKb) y gpuservice,
++        // reiniciando zygote en bucle. El propio AOSP lo reconoce arriba ("Normally we should
++        // return an error here instead of calling abort"). Se deja el objeto invalido y los
++        // llamadores usan isValid(), que ya comprueban (sysmeminfo.cpp, GpuWork.cpp, ...).
++        if (mMapFd < 0) return;
+         if (isAtLeastKernelVersion(4, 14, 0)) {
+             if (bpfGetFdKeySize(mMapFd) != sizeof(Key)) abort();
+             if (bpfGetFdValueSize(mMapFd) != sizeof(Value)) abort();

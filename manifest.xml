@@ -22,7 +22,8 @@
     <hal format="hidl">
         <name>android.hardware.bluetooth</name>
         <transport>hwbinder</transport>
-        <version>1.0</version>
+        <!-- MOCHA-A13: 1.1 (servicio AOSP sobre nuestro @1.0-impl); ver nota en mocha.mk -->
+        <version>1.1</version>
         <interface>
             <name>IBluetoothHci</name>
             <instance>default</instance>

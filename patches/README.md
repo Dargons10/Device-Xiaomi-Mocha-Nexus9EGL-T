@@ -72,6 +72,59 @@ en `mocha.mk` (`*_system` de HIDL, `setup_fs`, `xaplay`, `timekeep`/`TimeKeep`, 
 `platform_availability_check.mk`) y `libhidl/Android.mk` (colisiona con `hardware/lineage/compat`;
 ya estaba renombrado a `Android.mk.descartado-en-20.0` pero el reset lo habia revived).
 
+### Arranque A13 conseguido (2026-11-28): que parches de plataforma hizo falta
+
+El A13 compilaba y empaquetaba pero se paraba en el logo/animacion. Trazando init (ver
+`tools/diagnostico/README.md`, la traza cruda en la particion USP), la cadena de culpables fue:
+
+1. **`frameworks/libs/net` (repo NUEVO en el registro)** —
+   `0001-bpfmap-no-abort-sin-bpf-en-kernel-3.10.patch`. Este kernel no tiene syscall `bpf()`
+   (ENOSYS) ni bpffs, y el constructor de `bpf::BpfMap(path, flags)` hacia `abort()` cuando
+   `mapRetrieve()` fallaba. Eso mataba **`gpuservice`** (crash-loop cada 5 s) y, lo que era el
+   bloqueo real, **`system_server`** via `libmeminfo` (`Debug.getGpuTotalUsageKb` ->
+   `ReadProcessGpuUsageKb`): al morir system_server, init relanza zygote, y el dexopt del primer
+   arranque empezaba de cero en bucle infinito. El propio AOSP lo admite en el comentario
+   ("Normally we should return an error here instead of calling abort"): se deja el objeto
+   invalido y los llamadores ya comprueban `isValid()`.
+2. **`frameworks/native`** (parche unico regenerado, ahora 10 fich): anadido de
+   `services/gpuservice/gpuwork/GpuWork.cpp` -> `initialize()` sale limpio si no hay `/sys/fs/bpf`
+   (el ctor de `BpfMap` tambien abortaba alli).
+3. **`system/netd`** (renombrado a `0001-netd-legacy-kernel-nflog-bpf-cgroup.patch`, 6 fich):
+   ademas del nflog de siempre, (a) `main.cpp`: la ausencia de **cgroup v2** ya no es `exit(1)`
+   (en 3.10 no existe; y `netd.rc` tiene `onrestart restart zygote`, o sea: framework muerto en
+   bucle) y (b) `BandwidthController.cpp`: fuera las 4 reglas `-m bpf --object-pinned ...`
+   porque `ip6tables-restore` (1.8.7 legacy) no tiene el match `bpf` en este kernel
+   ("Couldn't match `bpf`" -> `Failed to initialize BandwidthController` -> netd sale con 1).
+4. **`system/core`**: `copy /system/etc/prop.default /dev/urandom` comentado (el fichero no existe
+   en este system.img y init abortaba al procesar esa accion) y logcat persistente de logd
+   activado en `on early-init` (sin adb por USB, es el unico modo de leer un arranque).
+
+Y del DT (no del registro de parches):
+
+* **JIT de ART fuera por ahora**: `setprop dalvik.vm.usejit false` en `initfiles/init.tn8.rc`.
+  system_server peta con SIGSEGV (null deref) en `mspace_malloc` <- `JitMemoryRegion::AllocateCode`
+  (libartd): la creacion del mspace de la region de codigo JIT falla en este kernel 3.10 de 32 bits
+  y ART no comprueba el resultado. Hay que ponerlo con `setprop`, NO en `build.prop`:
+  `build/make/target/product/runtime_libart.mk` pone `usejit=true` despues y en `build.prop` gana
+  la ultima linea.
+* **Bluetooth HAL a 1.1**: `android.hardware.bluetooth@1.1-service` (AOSP, enlaza nuestro
+  `@1.0-impl`) + `manifest.xml` a 1.1. El stack de A13 pide `IBluetoothHci@1.1` SIEMPRE y solo
+  despues hace fallback a 1.0; si el manifest solo declara 1.0, hwservicemanager intenta arrancar
+  el 1.1 como HAL perezoso (>500 ms) y la alarma `LOG_ALWAYS_FATAL` de
+  `system/gd/hal/hci_hal_android_hidl.cc` aborta `com.android.bluetooth` en bucle.
+* **adb**: `ro.adb.nonblocking_ffs` ya no existe en A13 (fuera del mk). El adb por USB esta roto
+  por el AIO del `f_fs` de 3.10 (ver `tools/diagnostico/README.md`); mientras se retropalpa el AIO
+  o se parchea `adbd`, `initfiles/init.tn8.rc` pone `service.adb.tcp.port 5555` y se trabaja con
+  `adb connect <ip>:5555`.
+
+Resultado medido en la tableta: `BOOT_COMPLETED` alcanzado, `netd/zygote/gpu/credstore/HWC/SF`
+en `running` y 0 crashes en la ventana de 120 s (antes: abort de `system_server` y dexopt
+reiniciandose cada ~2-4 min).
+
+**Regla de higiene**: la instrumentacion de init NO entra en el registro. Vive en
+`tools/diagnostico/system-core-traza-init.patch` y se aplica/quita con `git apply` / `git apply -R`
+desde la raiz del arbol.
+
 ---
 
 Aplicar con `sh device/xiaomi/mocha/patches/install.sh` **antes** de compilar. Funciona
