@@ -120,4 +120,19 @@ on early-init
 # (La IP aparece en Ajustes > Wi-Fi > red, o en el volcado /data/local/tmp/mocha/props*.txt.)
 on boot
     setprop service.adb.tcp.port 5555
+
+# MOCHA-A13 (28-11 21:55): no basta con la propiedad. En A12+ NINGUN .rc de AOSP relanza adbd
+# cuando cambia service.adb.tcp.port (la regla "on property:service.adb.tcp.port=5555 -> stop/start
+# adbd" ya no existe), y si adbd arranco antes (por el gatillo sys.usb.config=mtp,adb de
+# init.tn8.usb.rc) se queda con el transporte que tenia y el 5555 no escucha:
+#   adb connect <ip>:5555 -> "failed to connect: No route to host"
+# con el ping a la tableta respondiendo, o sea el Wi-Fi ya esta bien.
+# Se fuerza el relanzamiento al terminar el arranque, con la propiedad puesta: adbd, al arrancar,
+# mira service.adb.tcp.port (packages/modules/adb/daemon/main.cpp:260) y abre el listener TCP en vez
+# de f_fs, que es lo que nos da shell en vivo mientras el adb por USB siga roto (f_fs de 3.10 sin
+# .aio_read).
+on property:sys.boot_completed=1
+    setprop service.adb.tcp.port 5555
+    stop adbd
+    start adbd
 # =====================================================================

@@ -1,0 +1,34 @@
+diff --git a/daemon/main.cpp b/daemon/main.cpp
+index 3280ac74..abf7c981 100644
+--- a/daemon/main.cpp
++++ b/daemon/main.cpp
+@@ -244,7 +244,28 @@ int adbd_main(int server_port) {
+     bool is_usb = false;
+ 
+ #if defined(__ANDROID__)
+-    if (access(USB_FFS_ADB_EP0, F_OK) == 0) {
++    /* MOCHA-A13 (28-11 23:0x): si hay puerto TCP configurado, adbd NO intenta el transporte USB.
++     * Motivo: en este kernel 3.10 el gadget f_fs no implementa .aio_read/.aio_write, y el adbd de
++     * A12+ solo sabe moverse por AIO -> el transporte USB se cae en bucle
++     * ("UsbFfs: connection terminated: failed to submit read: Invalid argument", "UsbFfs: already
++     * offline") y el PC ve la tableta como "offline" aunque el gadget este habilitado
++     * ("USB event: FUNCTIONFS_ENABLE"). Mientras el USB se intenta, el adb por TCP tampoco cierra el
++     * handshake (el host lista "192.168.1.188:5555 offline" y el 5555 no responde datos).
++     * Con el puerto TCP puesto (lo pone init.tn8.rc en on boot y en boot_completed, y adbd lo lee en
++     * main.cpp mas abajo) adbd escucha solo en TCP, que es el transporte de trabajo de este puerto
++     * hasta que se backportee el AIO de f_fs. */
++    int mocha_tcp_port = 0;
++    {
++        std::string prop = android::base::GetProperty("service.adb.tcp.port", "");
++        if (prop.empty()) {
++            prop = android::base::GetProperty("persist.adb.tcp.port", "");
++        }
++        sscanf(prop.c_str(), "%d", &mocha_tcp_port);
++    }
++    if (mocha_tcp_port > 0) {
++        LOG(INFO) << "MOCHA-A13: adbd solo por TCP (puerto " << mocha_tcp_port
++                  << "): el f_fs de kernel 3.10 no tiene AIO y el transporte USB no arranca";
++    } else if (access(USB_FFS_ADB_EP0, F_OK) == 0) {
+         // Listen on USB.
+         usb_init();
+         is_usb = true;
