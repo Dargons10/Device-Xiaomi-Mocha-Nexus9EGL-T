@@ -6,6 +6,36 @@
 #documentation without an express license agreement from NVIDIA Corporation
 #is strictly prohibited.
 
+# ==== MOCHA-A13 (28-11): ueventd de A13 NO lee nuestro ueventd.tn8.rc ====
+# ueventd (system/core/init/ueventd.cpp, GetConfiguration) canonical = /system/etc/ueventd.rc;
+# las rutas legacy (/vendor/ueventd.rc, /odm/ueventd.rc, /ueventd.<ro.hardware>.rc) solo se leen
+# si ro.product.first_api_level < 33, y en esta imagen esa propiedad no esta puesta
+# (GetIntProperty(...,10000) => 10000 < 33 es falso). O sea:
+# device/xiaomi/mocha/initfiles/ueventd.tn8.rc se instala en el ramdisk (root/ueventd.tn8.rc)
+# pero NADIE lo lee, y sus reglas no se aplican. Medido en la tableta:
+#   ls -l /dev/brcm_bt_drv -> crw------- 1 root root 240, 0
+# y libbt-vendor (hardware/broadcom/libbt, que abre el UartPort=/dev/brcm_bt_drv del conf como el
+# usuario "bluetooth") fallaba en bt_vnd_init(); el HAL de Bluetooth respondia
+#   E android.hardware.bluetooth@1.1-impl: VendorInterface -> Unable to call
+#     initializationComplete(ERR)
+# y el stack abortaba en bucle ("Can't start stack, last instance: starting SnoopLogger", 8 abortos
+# a 18:40-18:41). Se pone el permiso a mano, igual que ya se hacia con /dev/ttyTHS2.
+on boot
+    chmod 0660 /dev/brcm_bt_drv
+    chown bluetooth bluetooth /dev/brcm_bt_drv
+
+# Los rfkill del combo BCM4350 (control de alimentacion WiFi/BT) no existen todavia en "on boot":
+# el chown que hacia el bloque original fallaba en silencio y el nodo se quedaba
+# -rw-r--r-- root root (medido: /sys/class/rfkill/rfkill0/state 0644 root:root). Reaplicar cuando
+# el arranque termino, que es cuando el driver ya creo los nodos.
+on property:sys.boot_completed=1
+    chown bluetooth wifi /sys/class/rfkill/rfkill0/state
+    chmod 0660 /sys/class/rfkill/rfkill0/state
+    chown bluetooth wifi /sys/class/rfkill/rfkill0/type
+    chmod 0644 /sys/class/rfkill/rfkill0/type
+    chown bluetooth bluetooth /dev/brcm_bt_drv
+    chmod 0660 /dev/brcm_bt_drv
+
 on boot
     # UART device
     chmod 0660 /dev/ttyHS2
@@ -43,7 +73,6 @@ service dns_masq /system/bin/dnsmasq --no-daemon --no-resolv --no-poll --dhcp-op
     class main
     user dhcp
     group dhcp wifi system
-    disabled
     oneshot
 
 # Owns ttyTHS2 for the Broadcom Bluetooth/FM shared transport.
@@ -69,3 +98,8 @@ service uim /vendor/bin/brcm-uim-sysfs
 # transporte UIM del combo BCM4350 (antes, no hace falta y estorba).
 on property:init.svc.vendor.bluetooth-1-1=running
     start uim
+
+# TEMPORAL (diagnostico, quitar cuando se resuelva): el blob brcm-uim-sysfs sale con status 255
+# sin imprimir motivo. Se vuelve a ejecutar a mano con la salida a un fichero legible desde TWRP.
+on property:sys.boot_completed=1
+    exec -- /system/bin/sh -c "/vendor/bin/brcm-uim-sysfs > /data/local/tmp/uim.log 2>&1 || echo uim-fallo >> /data/local/tmp/uim.log"

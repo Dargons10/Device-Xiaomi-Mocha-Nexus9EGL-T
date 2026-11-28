@@ -35,7 +35,7 @@ index 8dba75a5..a1d109c6 100644
      // clang-format on
      return ipt_basic_accounting_commands;
 diff --git a/server/NetworkController.cpp b/server/NetworkController.cpp
-index 5f0a40c1..5ed9dca3 100644
+index 5f0a40c1..bf591e14 100644
 --- a/server/NetworkController.cpp
 +++ b/server/NetworkController.cpp
 @@ -386,6 +386,22 @@ int NetworkController::createPhysicalNetworkLocked(unsigned netId, Permission pe
@@ -104,7 +104,7 @@ index 5f0a40c1..5ed9dca3 100644
      mNetworks.erase(netId);
      delete network;
  
-@@ -516,9 +561,10 @@ int NetworkController::destroyNetwork(unsigned netId) {
+@@ -516,13 +561,17 @@ int NetworkController::destroyNetwork(unsigned netId) {
  int NetworkController::addInterfaceToNetwork(unsigned netId, const char* interface) {
      ScopedWLock lock(mRWLock);
  
@@ -117,8 +117,16 @@ index 5f0a40c1..5ed9dca3 100644
 +        return ret;
      }
  
++    /* MOCHA-A13: no es EBUSY si la otra red que tiene la interfaz es la red local (netId 100):
++     * en A13 toda interfaz activa vive tambien en la red local, y si esto fallara la red nunca
++     * tendria su tabla de rutas. */
      unsigned existingNetId = getNetworkForInterfaceLocked(interface);
-@@ -890,11 +936,11 @@ int NetworkController::checkUserNetworkAccessLocked(uid_t uid, unsigned netId) c
+-    if (existingNetId != NETID_UNSET && existingNetId != netId) {
++    if (existingNetId != NETID_UNSET && existingNetId != netId && existingNetId != LOCAL_NET_ID) {
+         ALOGE("interface %s already assigned to netId %u", interface, existingNetId);
+         return -EBUSY;
+     }
+@@ -890,20 +939,41 @@ int NetworkController::checkUserNetworkAccessLocked(uid_t uid, unsigned netId) c
  int NetworkController::modifyRoute(unsigned netId, const char* interface, const char* destination,
                                     const char* nexthop, enum RouteOperation op, bool legacy,
                                     uid_t uid, int mtu) {
@@ -132,8 +140,45 @@ index 5f0a40c1..5ed9dca3 100644
 +    if (int ret = ensureNetworkLocked(netId)) {
 +        return ret;
      }
-     unsigned existingNetId = getNetworkForInterfaceLocked(interface);
-     if (existingNetId == NETID_UNSET) {
+-    unsigned existingNetId = getNetworkForInterfaceLocked(interface);
+-    if (existingNetId == NETID_UNSET) {
+-        ALOGE("interface %s not assigned to any netId", interface);
+-        return -ENODEV;
++    /* MOCHA-A13 (28-11): la comprobacion original preguntaba a getNetworkForInterfaceLocked(),
++     * que recorre mNetworks (unordered_map) y devuelve la PRIMERA red que contiene la interfaz.
++     * En A13 una interfaz esta en dos redes a la vez: la red local (netId 100) y su red (104/105),
++     * asi que aqui salia 100 y se devolvia -ENOENT con el mensaje
++     *   E Netd : interface wlan0 assigned to netId 100, not 104
++     * y ConnectivityService: "Exception in networkAddRouteParcel ...: No such file or directory":
++     * la IP existia (lease DHCP confirmado) pero no habia rutas para la red. Se comprueba ya la
++     * pertenencia a la red PEDIDA, que es la invariante que importa. */
++    Network* routeNetwork = getNetworkLocked(netId);
++    if (routeNetwork == nullptr) {
++        return -ENONET;
+     }
+-    if (existingNetId != netId) {
+-        ALOGE("interface %s assigned to netId %u, not %u", interface, existingNetId, netId);
+-        return -ENOENT;
++    if (!routeNetwork->hasInterface(interface)) {
++        /* MOCHA-A13 (28-11 18:48): tampoco la interfaz estaba anexada a la red ("MOCHA-A13:
++         * interfaz wlan0 no esta en la red 105 (primera red que la contiene: netId 100)"): el
++         * framework de A13 si tiene la llamada networkAddInterface() en updateInterfaces(), pero
++         * para esta red nunca llegaba a netd (no hay excepcion en ConnectivityService ni aviso
++         * alguno), y sin la interfaz en la tabla de la red las rutas no se podian instalar.
++         * Anexamos aqui, que es exactamente lo que haria networkAddInterface(), con la misma
++         * contabilidad de ifindex. */
++        if (int ret = routeNetwork->addInterface(interface)) {
++            ALOGE("MOCHA-A13: no se pudo anexar %s a la red %u: %s", interface, netId, strerror(-ret));
++            return ret;
++        }
++        if (netId != LOCAL_NET_ID) {
++            int ifIndex = RouteController::getIfIndex(interface);
++            if (ifIndex) mIfindexToLastNetId[ifIndex] = netId;
++        }
++        ALOGI("MOCHA-A13: interfaz %s anexada a la red %u al crear la ruta", interface, netId);
+     }
+ 
+     RouteController::TableType tableType;
 diff --git a/server/NetworkController.h b/server/NetworkController.h
 index e9ef0912..b04e00a8 100644
 --- a/server/NetworkController.h
