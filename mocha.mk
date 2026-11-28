@@ -176,9 +176,7 @@ PRODUCT_PACKAGES += \
     libshim_atomic \
     libmocha_omx \
     libnvomxadaptor_shim \
-    mocha_glprobe
-
-# El unico allocator con servicio/manifest de este dispositivo es @2.0 (arriba y en
+    # mocha_glprobe  # MOCHA-A13: sonda de diagnostica, solo bajo demanda (ver init.nvgpu_shims.rc)El unico allocator con servicio/manifest de este dispositivo es @2.0 (arriba y en
 # manifest.xml:67). libui prueba primero allocator 4.x y 3.x via IAllocator::getService(),
 # y hwservicemanager pierde ~1 s intentando arrancarlas como HAL lazy: ~2 s por cada
 # proceso que construye GraphicBufferAllocator. Ver el comentario en
@@ -488,7 +486,7 @@ include $(LOCAL_PATH)/patches/registry_gate.mk
 # compatibilidad VINTF de A13). Los modulos tampoco se definen: ver camera/Android.mk,
 # puerta con MOCHA_CAMERA_OFF.
 # Reactivar: MOCHA_CAMERA_OFF := false y descomentar el bloque <hal> en manifest.xml.
-MOCHA_CAMERA_OFF := true
+MOCHA_CAMERA_OFF := false
 ifeq ($(MOCHA_CAMERA_OFF),true)
 PRODUCT_PACKAGES := $(filter-out \
     android.hardware.camera.provider@2.4-service \

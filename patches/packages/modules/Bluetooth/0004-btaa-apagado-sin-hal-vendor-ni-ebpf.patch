@@ -1,0 +1,26 @@
+diff --git a/system/gd/rust/common/src/init_flags.rs b/system/gd/rust/common/src/init_flags.rs
+index b92d65a675..fe7bd23b39 100644
+--- a/system/gd/rust/common/src/init_flags.rs
++++ b/system/gd/rust/common/src/init_flags.rs
+@@ -207,7 +207,20 @@ init_flags!(
+     flags: {
+         always_send_services_if_gatt_disc_done = true,
+         asynchronously_start_l2cap_coc = true,
+-        btaa_hci = true,
++        /* MOCHA-A13 (28-11): BTAA (Bluetooth Activity Attribution) APAGADO.
++         * Su default en AOSP es true. Su modulo Start() pide una interfaz de extension del
++         * HAL vendor (ActivityAttribution sobre IBluetoothHci) que el HAL Broadcom de mocha
++         * no expone: el Start() no termina nunca y el arranque del stack revienta en
++         * system/gd/hal/hci_hal_hidl... con
++         *   FATAL: assertion 'init_status == std::future_status::ready' failed
++         *        - Can't start stack, last instance: starting Btaa Module
++         * y com.android.bluetooth entra en bucle de abortos (16:27-16:28: cinco procesos
++         * muertos en 40 s), que es la razon por la que Bluetooth no se activa.
++         * BTIA/BTAA es atribucion de actividad + estadisticas y apoya su contabilidad en
++         * eBPF, que tampoco existe en el kernel 3.10. Apagarlo aqui (la tabla de defectos
++         * Rust es la fuente unica que consultan C++ y Rust por FFI) elimina el modulo de
++         * stack.cc y el shim::init_activity_attribution(). */
++        btaa_hci = false,
+         bta_dm_clear_conn_id_on_client_close = true,
+         btm_dm_flush_discovery_queue_on_search_cancel,
+         clear_hidd_interrupt_cid_on_disconnect = true,

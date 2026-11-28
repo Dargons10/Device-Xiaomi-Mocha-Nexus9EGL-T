@@ -197,9 +197,11 @@
             <instance>default</instance>
         </interface>
     </hal>
-    <!-- MOCHA-A13: provider de camara fuera mientras se estabiliza el arranque
-         (crash-loop con SIGSEGV). Quitarlo solo del binario no vale: habria que quitar
-         tambien el paquete; se comentan las dos cosas a la vez.
+    <!-- MOCHA-A13: reactivado el 28-11 (el arranque ya cierra BOOT_COMPLETED sin la
+         camara; ahora se comprueba si el SIGSEGV del provider seguia siendo culpa del
+         staging obsoleto de camera.*.so). Si vuelve el crash-loop, se vuelve a comentar
+         ESTE bloque y a poner MOCHA_CAMERA_OFF := true en mocha.mk.
+    -->
     <hal format="hidl">
         <name>android.hardware.camera.provider</name>
         <transport>hwbinder</transport>
@@ -210,5 +212,4 @@
         </interface>
         <fqname>@2.4::ICameraProvider/legacy/0</fqname>
     </hal>
-    -->
 </manifest>

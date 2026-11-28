@@ -52,10 +52,17 @@ on early-init
 #   2) saber que devuelve el blob real de NvCPL cuando no existe servicio 'nvcpl'.
 # Resultado: /data/local/tmp/glprobe_nvcpl.log (legible desde adb o desde TWRP montando UDA).
 # Quitar el arranque automatico comentando el `start` de abajo.
-service mocha_glprobe_nvcpl /system/bin/mocha_glprobe --nvcpl --log /data/local/tmp/glprobe_nvcpl.log
-    class core
-    disabled
-    oneshot
+# MOCHA-A13 (28-11): FUERA del arranque. La sonda ya dio su resultado y ahora solo
+# estorba: init la arranca en cada boot, no tiene dominio SELinux propio
+# ("has incorrect label or no domain transition") y sus ioctl a binder/servicemanager
+# salen con -22 inundando el log y compitiendo con los HAL durante el arranque.
+# La herramienta sigue construyendose (device/xiaomi/mocha/debug/Android.mk); para usarla:
+#   adb push out/target/product/mocha/system/bin/mocha_glprobe /data/local/tmp/
+#   /data/local/tmp/mocha_glprobe --nvcpl --log /data/local/tmp/glprobe_nvcpl.log
+#service mocha_glprobe_nvcpl /system/bin/mocha_glprobe --nvcpl --log /data/local/tmp/glprobe_nvcpl.log
+#    class core
+#    disabled
+#    oneshot
 
-on post-fs-data
-    start mocha_glprobe_nvcpl
+#on post-fs-data
+#    start mocha_glprobe_nvcpl

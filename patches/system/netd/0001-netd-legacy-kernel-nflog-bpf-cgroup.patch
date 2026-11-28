@@ -34,6 +34,133 @@ index 8dba75a5..a1d109c6 100644
              COMMIT_AND_CLOSE};
      // clang-format on
      return ipt_basic_accounting_commands;
+diff --git a/server/NetworkController.cpp b/server/NetworkController.cpp
+index 5f0a40c1..5ed9dca3 100644
+--- a/server/NetworkController.cpp
++++ b/server/NetworkController.cpp
+@@ -386,6 +386,22 @@ int NetworkController::createPhysicalNetworkLocked(unsigned netId, Permission pe
+     }
+ 
+     if (isValidNetworkLocked(netId)) {
++        /* MOCHA-A13: si el netId lo creamos por adelantado desde ensureNetworkLocked(), esto NO
++         * es un duplicado: es el framework registrando por fin la red. Se aplica el permiso real
++         * sobre la red existente y se deja de marcar. */
++        auto deferred = mDeferredNetIds.find(netId);
++        if (deferred != mDeferredNetIds.end()) {
++            Network* network = getNetworkLocked(netId);
++            if (network && !network->isVirtual()) {
++                if (int ret = static_cast<PhysicalNetwork*>(network)->setPermission(permission)) {
++                    ALOGE("netId %u adoptado, pero setPermission fallo: %s", netId, strerror(-ret));
++                    return ret;
++                }
++            }
++            mDeferredNetIds.erase(deferred);
++            ALOGI("netId %u adoptado por el framework (permiso %d)", netId, permission);
++            return 0;
++        }
+         ALOGE("duplicate netId %u", netId);
+         return -EEXIST;
+     }
+@@ -404,6 +420,34 @@ int NetworkController::createPhysicalNetworkLocked(unsigned netId, Permission pe
+     return 0;
+ }
+ 
++/* MOCHA-A13 (28-11): el ConnectivityService de A13 (packages/modules/Connectivity) aplica la
++ * interfaz y las rutas de una red ANTES de que esa red exista en netd: NetworkAgent.connected()
++ * manda sendLinkProperties() y sendCapabilities() y solo despues transitionTo(CONNECTED), y es en
++ * updateNetworkInfo(CONNECTED) (ConnectivityService.java ~9626) donde se llama a
++ * mNetd.networkCreate(). Ademas, sobre un kernel sin la llamada bpf() (3.10: sin BPF_MAP_CREATE,
++ * de ahi los "Function not implemented (code 38)" de bpfloader/BpfNetMaps/BpfNetworkStats), la red
++ * no termina de declararse CONNECTED y networkCreate no llega a ocurrir nunca. Medido en la
++ * tableta (28-11 16:28:40 y 16:29:29):
++ *   E Netd : no such netId 105                     <- interfaceAddToNetwork y networkAddRouteParcel
++ *   E ConnectivityService: Exception in networkAddRouteParcel for non-gateway/gateway:
++ *       android.os.ServiceSpecificException: Machine is not on the network (code 64 = ENONET)
++ * La tableta saca IP por DHCP (DhcpClient: "ACK: your new IP /192.168.1.188", "Confirmed lease")
++ * pero se queda SIN rutas: Wi-FI permanece "Obteniendo IP" y el framework la abandona ("Guardado").
++ * Con ensureNetworkLocked() la red fisica se crea por adelantado con PERMISSION_NONE; cuando el
++ * framework llama despues a networkCreate(), createPhysicalNetworkLocked() la adopta y le aplica el
++ * permiso que corresponda en vez de fallar con -EEXIST. */
++int NetworkController::ensureNetworkLocked(unsigned netId) {
++    if (isValidNetworkLocked(netId)) return 0;
++    int ret = createPhysicalNetworkLocked(netId, PERMISSION_NONE);
++    if (ret) {
++        ALOGE("no se pudo crear por adelantado el netId %u: %s", netId, strerror(-ret));
++        return ret;
++    }
++    mDeferredNetIds.insert(netId);
++    ALOGI("netId %u creado por adelantado (A13 registra rutas antes que la red)", netId);
++    return 0;
++}
++
+ int NetworkController::createPhysicalNetwork(unsigned netId, Permission permission) {
+     ScopedWLock lock(mRWLock);
+     return createPhysicalNetworkLocked(netId, permission);
+@@ -497,6 +541,7 @@ int NetworkController::destroyNetwork(unsigned netId) {
+             }
+         }
+     }
++    mDeferredNetIds.erase(netId);   /* MOCHA-A13 */
+     mNetworks.erase(netId);
+     delete network;
+ 
+@@ -516,9 +561,10 @@ int NetworkController::destroyNetwork(unsigned netId) {
+ int NetworkController::addInterfaceToNetwork(unsigned netId, const char* interface) {
+     ScopedWLock lock(mRWLock);
+ 
+-    if (!isValidNetworkLocked(netId)) {
+-        ALOGE("no such netId %u", netId);
+-        return -ENONET;
++    /* MOCHA-A13: primera llamada del framework para un netId (updateInterfaces, antes de
++     * updateNetworkInfo(CONNECTED)). Ver ensureNetworkLocked(). */
++    if (int ret = ensureNetworkLocked(netId)) {
++        return ret;
+     }
+ 
+     unsigned existingNetId = getNetworkForInterfaceLocked(interface);
+@@ -890,11 +936,11 @@ int NetworkController::checkUserNetworkAccessLocked(uid_t uid, unsigned netId) c
+ int NetworkController::modifyRoute(unsigned netId, const char* interface, const char* destination,
+                                    const char* nexthop, enum RouteOperation op, bool legacy,
+                                    uid_t uid, int mtu) {
+-    ScopedRLock lock(mRWLock);
++    /* MOCHA-A13: lock de ESCRITURA porque ensureNetworkLocked() puede mutar mNetworks. */
++    ScopedWLock lock(mRWLock);
+ 
+-    if (!isValidNetworkLocked(netId)) {
+-        ALOGE("no such netId %u", netId);
+-        return -ENONET;
++    if (int ret = ensureNetworkLocked(netId)) {
++        return ret;
+     }
+     unsigned existingNetId = getNetworkForInterfaceLocked(interface);
+     if (existingNetId == NETID_UNSET) {
+diff --git a/server/NetworkController.h b/server/NetworkController.h
+index e9ef0912..b04e00a8 100644
+--- a/server/NetworkController.h
++++ b/server/NetworkController.h
+@@ -167,6 +167,12 @@ public:
+     int checkUserNetworkAccessLocked(uid_t uid, unsigned netId) const;
+     [[nodiscard]] int createPhysicalNetworkLocked(unsigned netId, Permission permission);
+ 
++    /* MOCHA-A13 (28-11): crea la red fisica si todavia no existe, para que el orden del
++     * framework de A13 no importe (ver comentario en NetworkController.cpp). Marca el netId en
++     * mDeferredNetIds para que el networkCreate() posterior del framework se acepte en lugar de
++     * devolver -EEXIST. */
++    int ensureNetworkLocked(unsigned netId);
++
+     [[nodiscard]] int modifyRoute(unsigned netId, const char* interface, const char* destination,
+                                   const char* nexthop, RouteOperation op, bool legacy, uid_t uid,
+                                   int mtu);
+@@ -189,6 +195,9 @@ public:
+     // interface in question might already have been removed from the network.
+     // An interface is added to this map when it is added to a network and removed from this map
+     // when its network is destroyed.
++    /* MOCHA-A13: netIds creados por adelantado por ensureNetworkLocked(). */
++    std::unordered_set<unsigned> mDeferredNetIds;
++
+     std::unordered_map<unsigned, unsigned> mIfindexToLastNetId;
+     // Map IP address to the list of active interfaces (ifIndex) that have that address.
+     // Also contains IP addresses configured on interfaces that have not been added to any network.
 diff --git a/server/StrictController.cpp b/server/StrictController.cpp
 index 855bedbd..979bbb79 100644
 --- a/server/StrictController.cpp

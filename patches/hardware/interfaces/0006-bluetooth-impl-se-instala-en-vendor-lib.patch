@@ -1,0 +1,23 @@
+diff --git a/bluetooth/1.0/default/Android.bp b/bluetooth/1.0/default/Android.bp
+index 84a49cf0a..dd39be009 100644
+--- a/bluetooth/1.0/default/Android.bp
++++ b/bluetooth/1.0/default/Android.bp
+@@ -52,6 +52,18 @@ cc_library {
+         "hidl_defaults",
+         "android.hardware.bluetooth@1.0-defaults",
+     ],
++    // MOCHA-A13: fuera de /vendor/lib/hw. El android.hardware.bluetooth@1.1-service (AOSP,
++    // hardware/interfaces/bluetooth/1.1/default) enlaza esta lib como DT_NEEDED normal, y en
++    // este arbol (sin particion vendor: /vendor es symlink a /system/vendor) el namespace de
++    // enlaces de los binarios HAL no incluye /vendor/lib/hw en sus rutas -> el servicio muere
++    // en el arranque con:
++    //   CANNOT LINK EXECUTABLE "/vendor/bin/hw/android.hardware.bluetooth@1.1-service":
++    //   library "android.hardware.bluetooth@1.0-impl.so" not found: needed by main executable
++    // y el stack de BT de A13 aborta a los 500 ms ("Unable to get a Bluetooth service...").
++    // Los shims de mocha (libshim_atomic/libshim_camera) demuestran que /vendor/lib SI esta
++    // en las rutas, asi que la impl se instala ahi. hw_get_module("bluetooth") no se usa:
++    // quien carga el blob de Broadcom es VendorInterface con dlopen("libbt-vendor.so").
++    relative_install_path: "",
+ }
+ 
+ cc_library {

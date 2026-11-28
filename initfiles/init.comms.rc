@@ -47,7 +47,25 @@ service dns_masq /system/bin/dnsmasq --no-daemon --no-resolv --no-poll --dhcp-op
     oneshot
 
 # Owns ttyTHS2 for the Broadcom Bluetooth/FM shared transport.
+# MOCHA-A13 (28-11): en A13 este blob sale con status 255 y, al ser un servicio normal de
+# la clase late_start, init lo relanza cada ~5 s por todo el arranque (16+ veces). Ese
+# crash-loop no es inocuo: cada intento vuelve a tocar el rfkill/UART del combo BCM4350 y
+# coincide con los "wl_notify_connect_status: link down ... reason=2" que cortan una
+# conexion Wi-Fi YA asociada y con IP (15:52:48.7 reinicio de uim -> 15:52:50.1
+# deauth locally_generated=1 -> ConnectivityService CONNECTING->DISCONNECTED), ademas de
+# enlentecer el arranque del stack BT. Ahora solo se arranca cuando el HAL de Bluetooth
+# arranca (es decir, cuando el usuario enciende BT), y `oneshot` evita que init lo relance
+# en bucle si vuelve a fallar.
+# PENDIENTE: por que sale con 255 (el blob no imprime error; hace falta strace o el fuente
+# de UIM de Broadcom). Mientras, no debe tumbar Wi-Fi ni BT.
 service uim /vendor/bin/brcm-uim-sysfs
     class late_start
     user root
     group bluetooth net_bt
+    disabled
+    oneshot
+
+# El HAL @1.1 se levanta cuando se enciende Bluetooth: ahi tiene sentido inicializar el
+# transporte UIM del combo BCM4350 (antes, no hace falta y estorba).
+on property:init.svc.vendor.bluetooth-1-1=running
+    start uim

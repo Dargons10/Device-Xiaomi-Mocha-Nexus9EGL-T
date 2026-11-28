@@ -1,0 +1,26 @@
+diff --git a/system/gd/hal/hci_hal_android_hidl.cc b/system/gd/hal/hci_hal_android_hidl.cc
+index ffb75ff1f2..6213e39f02 100644
+--- a/system/gd/hal/hci_hal_android_hidl.cc
++++ b/system/gd/hal/hci_hal_android_hidl.cc
+@@ -209,10 +209,19 @@ class HciHalHidl : public HciHal {
+ 
+     auto get_service_alarm = new os::Alarm(GetHandler());
+     get_service_alarm->Schedule(
++        // MOCHA-A13: 500 ms es inasumible en este hardware. El HAL (AOSP @1.1 sobre nuestro
++        // @1.0-impl + libbt-vendor de Broadcom) esta registrado en el arranque y responde
++        // ("BluetoothHci::initialize_1_1()", "get_local_address: Trying /data/mocha_btmacaddr.txt"),
++        // pero la primera obtencion del transporte HIDL + la puesta en marcha del blob
++        // (bcmdhd/uim, bajada de firmware por UART) pasa holgadamente de medio segundo, la
++        // alarma dispara despues y com.android.bluetooth aborta en bucle:
++        //   "Unable to get a Bluetooth service after 500ms, start the HAL before starting Bluetooth"
++        // (16 abortos en la ventana del boot_log del 28-11). Se sube a 10 s: sigue siendo una
++        // guarda contra "HAL no declarado", pero no mata un arranque lento.
+         BindOnce([] {
+-          LOG_ALWAYS_FATAL("Unable to get a Bluetooth service after 500ms, start the HAL before starting Bluetooth");
++          LOG_ALWAYS_FATAL("Unable to get a Bluetooth service after 10s, start the HAL before starting Bluetooth");
+         }),
+-        std::chrono::milliseconds(500));
++        std::chrono::milliseconds(10000));
+ 
+     bt_hci_1_1_ = IBluetoothHci::getService();
+ 

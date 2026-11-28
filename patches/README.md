@@ -112,6 +112,42 @@ Y del DT (no del registro de parches):
   despues hace fallback a 1.0; si el manifest solo declara 1.0, hwservicemanager intenta arrancar
   el 1.1 como HAL perezoso (>500 ms) y la alarma `LOG_ALWAYS_FATAL` de
   `system/gd/hal/hci_hal_android_hidl.cc` aborta `com.android.bluetooth` en bucle.
+* **Bluetooth, tres capas mas (28-11 tarde)**: con el HAL 1.1 registrado el stack seguia
+  abortando. Tres causas distintas, tres parches:
+  - `packages/modules/Bluetooth/0003-mas-tiempo-para-obtener-el-hal-de-bt.patch`: la alarma
+    `LOG_ALWAYS_FATAL` de `hci_hal_android_hidl.cc` daba 500 ms a `ITransport::open`+get+saludo
+    en un solo hilo; en esta plataforma (transporte ttyTHS2 a 3 Mbaudios, arranque UIM del combo
+    BCM4350, `uim` en crash-loop: 259 relanzamientos en un arranque) no llega. Subido a 10 s con
+    medida en la nota.
+  - `packages/modules/Bluetooth/0004-btaa-apagado-sin-hal-vendor-ni-ebpf.patch`: el defecto
+    `btaa_hci = true` de `system/gd/rust/common/src/init_flags.rs` anade el modulo
+    `ActivityAttribution`, cuyo `Start()` espera una interfaz de extension del HAL vendor que
+    el HAL Broadcom no expone -> `FATAL: assertion 'init_status == std::future_status::ready'
+    failed - Can't start stack, last instance: starting Btaa Module` y bucle de abortos de
+    `com.android.bluetooth` (cinco procesos en 40 s, 16:27:49-16:28:15). Esa tabla Rust es la
+    fuente unica que consultan C++ y Rust por FFI, asi que apagarla aqui cubre `stack.cc` y
+    `shim::init_activity_attribution()`. BTIA/BTAA ademas apoya su contabilidad en eBPF.
+  - `hardware/interfaces/0006-bluetooth-impl-se-instala-en-vendor-lib.patch`: el
+    `@1.0-impl` llevaba `relative_install_path: "hw"` y el enlazador del binario 1.1 no lo
+    encontraba en `target/vendor/lib/hw` -> `CANNOT LINK EXECUTABLE ... library
+    "android.hardware.bluetooth@1.0-impl.so" not found`.
+  Y del DT: `init.comms.rc` pasa `uim` a `disabled`+`oneshot` arrancado por
+  `on property:init.svc.vendor.bluetooth-1-1=running`. Con `class late_start` a secas init lo
+  relanzaba cada ~5 s (259 veces por arranque) y cada intento vuelve a tocar el rfkill/UART del
+  combo BCM4350: coincidia con `wl_notify_connect_status: link down ... reason=2` que cortaba una
+  conexion Wi-Fi ya asociada y con IP asignada.
+* **Wi-Fi "Obteniendo IP" para siempre**: `packages/modules/Connectivity` aplica interfaz y rutas
+  de la red antes de que exista en netd (`NetworkAgent.connected()` manda link-properties y
+  capacidades y solo despues `transitionTo(CONNECTED)`, y `networkCreate()` se llama en
+  `updateNetworkInfo(CONNECTED)`), y sin `bpf()` en el kernel la red nunca acaba de declararse
+  CONNECTED. netd respondia `no such netId 105` -> `ServiceSpecificException: Machine is not on the
+  network (code 64 = ENONET)` en `networkAddRouteParcel`: habia lease DHCP
+  ("ACK: your new IP /192.168.1.188", "Confirmed lease") pero CERO rutas. Anadido a
+  `system/netd/0001-netd-legacy-kernel-nflog-bpf-cgroup.patch`: `ensureNetworkLocked()` crea la red
+  fisica por adelantado (PERMISSION_NONE) desde `addInterfaceToNetwork()` y `modifyRoute()` (que
+  pasa de lock de lectura a escritura), y `createPhysicalNetworkLocked()` la *adopta* aplicando el
+  permiso real cuando el framework la crea despues, en vez de devolver -EEXIST.
+
 * **adb**: `ro.adb.nonblocking_ffs` ya no existe en A13 (fuera del mk). El adb por USB esta roto
   por el AIO del `f_fs` de 3.10 (ver `tools/diagnostico/README.md`); mientras se retropalpa el AIO
   o se parchea `adbd`, `initfiles/init.tn8.rc` pone `service.adb.tcp.port 5555` y se trabaja con
