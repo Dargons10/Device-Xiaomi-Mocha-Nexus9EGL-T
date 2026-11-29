@@ -1,3 +1,19 @@
+diff --git a/arch/arm/boot/dts/tegra124-platforms/tegra124-tn8-pmic-e1736-1000-a00.dtsi b/arch/arm/boot/dts/tegra124-platforms/tegra124-tn8-pmic-e1736-1000-a00.dtsi
+index fe551c405d5..868d398bdda 100644
+--- a/arch/arm/boot/dts/tegra124-platforms/tegra124-tn8-pmic-e1736-1000-a00.dtsi
++++ b/arch/arm/boot/dts/tegra124-platforms/tegra124-tn8-pmic-e1736-1000-a00.dtsi
+@@ -38,7 +38,10 @@
+ 				ti,watchdog-timeout = <0>;
+ 				rtc-alarm-time = <3600>;
+ 				ti,auto-recharge-time = <60>;
+-				ti,input-voltage-limit-millivolt = <4300>;
++				/* mocha K-99: con 4300 mV un puerto de PC (500 mA) hunde VBUS y el chip
++				 * entra en DPM en bucle: tormenta de IRQ y "sin entrada".  4000 mV sigue
++				 * dentro de especificacion (minimo 3880) y deja cargar del PC. */
++				ti,input-voltage-limit-millivolt = <4000>;
+ 				ti,fast-charge-current-limit-milliamp = <2500>;
+ 				ti,pre-charge-current-limit-milliamp = <256>;
+ 				ti,charge-term-current-limit-milliamp = <400>;
 diff --git a/arch/arm/configs/tegra12_android_defconfig b/arch/arm/configs/tegra12_android_defconfig
 index 04d9545b9f4..75fedea0b7a 100644
 --- a/arch/arm/configs/tegra12_android_defconfig
@@ -18,6 +34,30 @@ index 04d9545b9f4..75fedea0b7a 100644
  CONFIG_BLK_DEV_INITRD=y
  # CONFIG_ELF_CORE is not set
  CONFIG_EMBEDDED=y
+diff --git a/drivers/power/bq2419x-charger.c b/drivers/power/bq2419x-charger.c
+index 0c6a6da8c04..8338ba0824f 100644
+--- a/drivers/power/bq2419x-charger.c
++++ b/drivers/power/bq2419x-charger.c
+@@ -741,7 +741,9 @@ static irqreturn_t bq2419x_irq(int irq, void *data)
+ 		return ret;
+ 	}
+ 
+-	dev_info(bq2419x->dev, "%s() Irq %d fault 0x%02x\n",
++	/* mocha K-99: esta pareja de lineas salia ~19 veces por segundo con el cable
++	 * del PC puesto (DPM rebotando); anegaba el log del arranque y gastaba I2C. */
++	dev_info_ratelimited(bq2419x->dev, "%s() Irq %d fault 0x%02x\n",
+ 		__func__, irq, val);
+ 
+ 	if (val & BQ2419x_FAULT_BOOST_FAULT)
+@@ -794,7 +796,7 @@ static irqreturn_t bq2419x_irq(int irq, void *data)
+ 		return ret;
+ 	}
+ 
+-	dev_info(bq2419x->dev, "%s() Irq %d status 0x%02x\n",
++	dev_info_ratelimited(bq2419x->dev, "%s() Irq %d status 0x%02x\n",
+ 		__func__, irq, val);
+ 
+ 	if ((val & BQ2419x_CHRG_STATE_MASK) == BQ2419x_CHRG_STATE_CHARGE_DONE) {
 diff --git a/drivers/power/bq27x00_battery.c b/drivers/power/bq27x00_battery.c
 index 06489bc084a..d1b043cf780 100644
 --- a/drivers/power/bq27x00_battery.c
