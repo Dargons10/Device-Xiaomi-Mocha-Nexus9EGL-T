@@ -1881,7 +1881,7 @@ extern "C" int ioctl(int fd, unsigned request, ...) {
         if (translated.timeout == 0u || translated.timeout >= 10000u) {
             translated.timeout = 3000u;
             gSubmitTimeoutsTopados++;
-            if (gSubmitTimeoutsTopados == 1u || (gSubmitTimeoutsTopados % 50u) == 0u)
+            if (gSubmitTimeoutsTopados == 1u || (gSubmitTimeoutsTopados % 5000u) == 0u)
                 __android_log_print(ANDROID_LOG_WARN, "mocha-hal30",
                         "K-100: submit con timeout %u topado a 3000 ms (#%u)",
                         legacy->timeout, gSubmitTimeoutsTopados);
@@ -2050,6 +2050,7 @@ extern "C" int ioctl(int fd, unsigned request, ...) {
      * que close() vuelva: el kernel devuelve -ETIME, el blob ve el error, y K-97 puede
      * recuperar la sesion en vez de tumbar cameraserver.
      */
+    int esperaTopada = 0;
     if (esNvhost && argp != nullptr) {
         unsigned nr1 = request & 0xffu;
         unsigned sz1 = (request >> kIocSizeShift) & 0x3fffu;
@@ -2063,15 +2064,22 @@ extern "C" int ioctl(int fd, unsigned request, ...) {
         if (campo != nullptr && (*campo < 0 || *campo > 5000)) {
             *campo = 3000;
             gTimeoutsTopados++;
-            if (gTimeoutsTopados == 1u || (gTimeoutsTopados % 20u) == 0u)
-                __android_log_print(ANDROID_LOG_WARN, "mocha-hal30",
-                        "K-100: espera nr=%u con timeout absurdo topada a 3000 ms (#%u); "
-                        "si aparece, el canal esta clavado: eso es lo que antes mataba "
-                        "cameraserver", nr1, gTimeoutsTopados);
+            esperaTopada = (int)nr1;
         }
     }
 
     int ret = gRealIoctl(fd, request, argp);
+
+    /* K-100b: el blob pide SIEMPRE timeout=0 (submits) y timeout=-1 (esperas), o sea que
+     * el simple hecho de topar no informa: en la pasada de las 23:19 se toparon 7.500
+     * submits y 2.000 esperas en un arranque sano.  Lo que importa es que una espera
+     * topada TERMINE EN ERROR: eso significa que el syncpoint no avanzaba y el canal
+     * estaba clavado, que es justo lo que antes acababa con cameraserver. */
+    if (esperaTopada != 0 && ret != 0)
+        __android_log_print(ANDROID_LOG_WARN, "mocha-hal30",
+                "K-100b: espera nr=%u topada a 3000 ms TERMINO EN ERROR (%s) - el canal "
+                "va clavado (%u esperas topadas hasta ahora)",
+                esperaTopada, strerror(errno), gTimeoutsTopados);
 
     if (esNvmap)
         traceNvmapCmd(fd, request, pre, preSize, argp, ret);
