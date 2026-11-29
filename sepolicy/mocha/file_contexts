@@ -64,6 +64,19 @@
 /dev/nvhost-nvenc([0-9])?          u:object_r:video_device:s0
 /dev/nvhost-nvjpg                  u:object_r:gpu_device:s0
 
+# VIC (motor 2D de Tegra).  MEDIDO el 29-11-2026 al grabar un video: el camino de video abre
+# /dev/nvhost-vic y sin etiqueta cae en `device`, que un dominio vendor no puede abrir:
+#   avc: denied { read write } comm="C3Dev-0-ReqQueu" name="nvhost-vic" scontext=u:r:cameraserver
+#   avc: denied { open }       comm="StreamPort::Str" path="/dev/nvhost-vic" scontext=u:r:hal_camera_default
+#   avc: denied { ioctl }      comm="binder:302_3"    path="/dev/nvhost-vic" ioctlcmd=4805 scontext=u:r:mediaserver
+#   avc: denied { open }       path="/sys/devices/platform/host1x/capabilities/num_pts"
+# HOY son permissive, asi que el aviso NO bloquea (comprobado en vivo: el nodo se abre y el
+# video llega a grabar).  Se etiqueta ahora para que el camino del video no se rompa cuando
+# esto pase a enforcing.  El sysfs de host1x se queda pendiente: hace falta un tipo sysfs
+# propio y eso toca neverallows, no merece la pena mezclarlo con el arreglo de la camara.
+/dev/nvhost-vic                    u:object_r:video_device:s0
+/dev/nvhost-ctrl-vic               u:object_r:video_device:s0
+
 #
 # /data/nvcam: directorio de trabajo del stack privativo NVIDIA (OTP + cache de
 # calibracion de los sensores). Lo crea init en 'on post-fs-data'

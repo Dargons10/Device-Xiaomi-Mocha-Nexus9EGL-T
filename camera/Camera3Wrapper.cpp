@@ -192,6 +192,67 @@ static void openNote(const char* fmt, ...) {
     __android_log_print(ANDROID_LOG_WARN, "mocha-hal30", "%s", line);
 }
 
+/* =========================================================================
+ * mocha K-97 (29-11-2026): auto-recuperacion reiniciando el provider.
+ *
+ * Medido hoy en vivo por primera vez (adb sobre TCP, algo que en A12 no teniamos):
+ *  - Tras grabar un video, un hilo del provider queda bloqueado en
+ *    nvhost_syncpt_wait_timeout (wchan visto en /proc/PID/task/<tid>/wchan; ioctl 0xc0104806
+ *    sobre /dev/nvhost-ctrl) y repite 'NvOsDebugPrintf: Waiting on the syncpt semaphore
+ *    failed 0x2' (0x2 = NvError_TimedOut) para siempre.
+ *  - El kernel esta limpio: ningun dump de canal, ningun 'stuck syncpoint', y el propio
+ *    envoltorio sigue viendo submits correctos durante el atasco
+ *    ('submit#14000 ... syncpts=[ 18:+1 24:+1 20:+1] -> ok fence=15', tabla de syncpoints
+ *    con fallas=0).  O sea el trabajo se emite; lo que no se resuelve es la espera interna
+ *    del blob de 2015.
+ *  - Con la sesion frita, la reapertura no arranca: 'NvCameraHal3Core: getStaticInfo-- error
+ *    [0x70001]' -> 'HAL_getCameraInfo: ... No such device (-19)' -> 'Camera3-Device:
+ *    initialize: Could not open camera session: Invalid argument (-22)'.
+ *  - K-86/K-87 (recrear el dispositivo stock con close+open+initialize) NO lo arregla en este
+ *    caso: el blob ya no responde a un reopen, como documentaba la propia nota de K-86
+ *    ('initialize() devuelve -22 durante MAS DE 100 s').
+ *  - Lo que SIMEPRE funciona, comprobado a mano hoy: que init relance el PROCESO del provider
+ *    ('kill -9 $(pidof android.hardware.camera.provider@2.4-service)'); al hacerlo la camara
+ *    volvio a funcionar y cae una foto nueva (IMG_20261129_130023.jpg, 2,6 MB).
+ *
+ * K-97 convierte ese remedio manual en comportamiento automatico: si tras los reintentos de
+ * K-86/K-87 el dispositivo stock sigue sin abrirse, se cuentan las aperturas rotas
+ * SEGUIDAS; al llegar al umbral (3 por defecto, perilla a 0 = apagado) y sin ninguna sesion
+ * viva, el provider se sale solo y init lo relanza.  Con eso la camara queda usable en unos
+ * segundos en vez de quedar muerta hasta reiniciar la tablet.
+ *
+ * Ademas se bajan los presupuestos por defecto de K-87/K-86 (antes 6000 ms + 12 reintentos de
+ * 2000 ms): con eso el initialize() podia tardar MAS DE 30 s, y libcameraservice tiene un
+ * watchdog que aborta cameraserver (tombstone_09 de hoy: 'libcameraservice!
+ * android::CameraServiceWatchdog::threadLoop()+242').  Ahora initialize() responde en pocos
+ * segundos y la recuperacion pesada pasa a K-97.
+ * ========================================================================= */
+static std::atomic<int> gSesionesVivas{0};
+static std::atomic<int> gAperturasRotas{0};
+static std::atomic<long long> gUltimoReinicioK97{0};
+
+static long long k97AhoraMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+static void k97IntentarReinicio(const char* motivo)
+{
+    const int umbral = knobInt("/data/local/tmp/mocha-heal-restarts", "MOCHA_HEAL_RESTARTS", 3);
+    if (umbral <= 0) return;                     /* perilla a 0: auto-recuperacion apagada */
+    if (gSesionesVivas.load() > 0) return;       /* nunca tirar una camara en uso */
+    const int rotas = gAperturasRotas.load();
+    if (rotas < umbral) return;
+    const long long t = k97AhoraMs();
+    if (t - gUltimoReinicioK97.load() < 15000) return;   /* como mucho uno cada 15 s */
+    gUltimoReinicioK97 = t;
+    gAperturasRotas = 0;
+    openNote("K-97: %s; %d aperturas seguidas rotas y el dispositivo stock no se recrea: ME REINICIO (init lo relanza)",
+             motivo, rotas);
+    _exit(0);   /* init relanza el servicio: no es class hal pero tampoco es oneshot */
+}
+
 unsigned gPeeks = 0;
 unsigned char gLastSig[16];
 
@@ -465,7 +526,9 @@ public:
          * reintente la sesion en unos segundos y la recreacion de fondo ya lo haya sanado ✓.
          * Tope duro de recreaciones en segundo plano ✓ (3): no se enrosca el provider. */
         static std::atomic<int> recreaciones{0};   // en segundo plano, con tope ✓
-        const int presupuestoMs = knobInt("/data/local/tmp/mocha-init-budget-ms", "MOCHA_INIT_BUDGET_MS", 6000);
+        /* K-97: presupuesto bajado de 6000 a 2500 ms para no despertar el watchdog de
+         * libcameraservice (aborta cameraserver si un binder al HAL se pasa, medido hoy). */
+        const int presupuestoMs = knobInt("/data/local/tmp/mocha-init-budget-ms", "MOCHA_INIT_BUDGET_MS", 2500);
         int result = -1;
         if (presupuestoMs > 0 && vendor && vendor->ops && vendor->ops->initialize) {
             auto promesa = std::make_shared<std::promise<int>>();  // promise es solo-movible ✓
@@ -500,14 +563,27 @@ public:
              * espurio ('timeout: 22 (vi.1_2) ... HW thresh 16, done 17 ✓': el trabajo ya termino ✓).
              * Sanar el dispositivo de 2015 solo se consigue RECREANDOLO ✓, y reopenVendor() hace eso
              * (close + open + initialize).  Reintentos acotados ✓ con perillas ✓. */
-            const int reintentos = knobInt("/data/local/tmp/mocha-init-retries", "MOCHA_INIT_RETRIES", 12);
-            const int pausaMs = knobInt("/data/local/tmp/mocha-init-delay-ms", "MOCHA_INIT_DELAY_MS", 2000);
+            /* K-97: antes 12 reintentos con 2000 ms de pausa => initialize() podia estar
+             * MAS DE 30 s dentro del binder y el watchdog de libcameraservice abortaba
+             * cameraserver.  Se acota; la recuperacion gordada la hace K-97. */
+            const int reintentos = knobInt("/data/local/tmp/mocha-init-retries", "MOCHA_INIT_RETRIES", 2);
+            const int pausaMs = knobInt("/data/local/tmp/mocha-init-delay-ms", "MOCHA_INIT_DELAY_MS", 700);
+            const int presupuestoReopen = knobInt("/data/local/tmp/mocha-reopen-budget-ms",
+                                                  "MOCHA_REOPEN_BUDGET_MS", 2000);
             for (int i = 1; i <= reintentos && vendor; i++) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(pausaMs));
-                const int r2 = reopenVendor();
+                const int r2 = reopenVendorConPresupuesto(presupuestoReopen);
                 openNote("K-86: dispositivo stock recreado, intento %d/%d -> %d ✓", i, reintentos, r2);
                 if (r2 == 0) { clientCallbacks = client; result = 0; break; }
             }
+        }
+        if (result) {
+            /* K-97: el dispositivo stock de NVIDIA ya no se puede recrear desde este proceso. */
+            gAperturasRotas++;
+            k97IntentarReinicio("initialize del vendor sigue roto tras recrear el dispositivo");
+        } else {
+            gAperturasRotas = 0;
+            gSesionesVivas++;
         }
         return result;
     }
@@ -897,6 +973,12 @@ public:
             std::lock_guard<std::mutex> stateLock(stateMutex);
             closing = true;
         }
+        /* K-97: la sesion deja de estar viva tanto si el close stock va en linea como si K-83
+         * lo desacopla a un hilo, asi que el contador se ajusta aqui, antes de los dos caminos. */
+        if (clientCallbacks && gSesionesVivas.load() > 0) {
+            gSesionesVivas--;
+        }
+        clientCallbacks = nullptr;
         /* mocha: antes de cerrar el dispositivo stock hay que dejar que termine
          * lo que tenga en vuelo.  Al cambiar de camara (frontal/trasera) o de
          * modo, CameraService cierra esta dispositivo y el close() stock se
@@ -983,6 +1065,19 @@ private:
     int tracedRequests = 0;
     bool fatal = false;
     bool closing = false;
+
+    /* K-97: reopenVendor() llama al initialize() del blob, que segun la nota de K-87 puede
+     * estar bloqueado minutos; se le pone presupuesto para no arrastrar aqui el binder. */
+    int reopenVendorConPresupuesto(int ms) {
+        auto promesa = std::make_shared<std::promise<int>>();
+        std::shared_future<int> futura = promesa->get_future();
+        std::thread([this, promesa] { promesa->set_value(reopenVendor()); }).detach();
+        if (futura.wait_for(std::chrono::milliseconds(ms)) == std::future_status::ready) {
+            return futura.get();
+        }
+        openNote("K-97: reopenVendor sigue bloqueado tras %d ms", ms);
+        return -EBUSY;
+    }
 
     int reopenVendor() {
         camera_module_t* stock = get_stock_camera_module();

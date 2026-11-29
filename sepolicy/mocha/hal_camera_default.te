@@ -63,3 +63,12 @@ allow hal_camera_default nv_camera_data_file:file create_file_perms;
 # exactamente lo observado.
 #
 get_prop(hal_camera_default, camera_config_prop)
+
+#
+# VIC (/dev/nvhost-vic) en el camino del video.  Medido el 29-11-2026 al grabar: el blob pide
+# el canal del motor 2D (ioctl 4805 = NVHOST_IOCTL_CHANNEL_*) y el nodo estaba sin etiquetar
+# (-> tipo `device`, prohibido a un dominio vendor).  Ahora mismo el dominio es permissive y
+# el aviso no bloquea, pero sin la regla el video se caeria al pasar a enforcing.
+#
+allow hal_camera_default video_device:chr_file { open read write ioctl getattr };
+allow cameraserver video_device:chr_file { open read write ioctl getattr };
