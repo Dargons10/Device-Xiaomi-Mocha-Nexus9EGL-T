@@ -331,7 +331,7 @@ index 49dc594f1ee..f05b088557c 100644
 +
  #endif
 diff --git a/drivers/video/tegra/host/nvhost_channel.c b/drivers/video/tegra/host/nvhost_channel.c
-index 0f405cb7d10..aab16ca1837 100644
+index 0f405cb7d10..5e7910f2dc7 100644
 --- a/drivers/video/tegra/host/nvhost_channel.c
 +++ b/drivers/video/tegra/host/nvhost_channel.c
 @@ -23,6 +23,8 @@
@@ -343,7 +343,7 @@ index 0f405cb7d10..aab16ca1837 100644
  #include "chip_support.h"
  
  #include <trace/events/nvhost.h>
-@@ -41,6 +43,82 @@
+@@ -41,6 +43,104 @@
  #include <linux/kobject.h>
  #include <linux/sysfs.h>
  
@@ -423,13 +423,37 @@ index 0f405cb7d10..aab16ca1837 100644
 +}
 +
 +
++/*
++ * mocha K-95b (29-11-2026): medir la espera TAMBIEN en las otras ramas.
++ *
++ * Medido en el arranque que no termino (boot_log.txt del intento de las 17:48 con el kernel
++ * K-95): el volcado 'SysRq : Show Blocked State' tenia CUATRO tareas en D clavadas en
++ *   mutex_lock+0x50 <- nvhost_channel_map_interno+0x64 <- __nvhost_channelopen+0x38 <- chrdev_open
++ * ('android.hardwar' pid 243 y 246 = android.hardware.graphics.allocator@2.0-service,
++ *  'surfaceflinger' pid 369, 'android.hardwar' pid 374), y el K-95 NO avisó porque la espera
++ * se midia SOLO en nvhost_getchannel.  Ademas el portador del mutex no aparecia en el volcado:
++ * 'Show Blocked State' en 3.10 solo lista tareas en estado D, y quien sujeta el mutex esta en
++ * S (por ejemplo en una espera de syncpoint, wait_event_interruptible_timeout) -> invisible.
++ * Sin el aviso del que espera, no hay forma de saber quien lo sujetaba.  Por eso se instrumenta
++ * la toma del mutex en las cuatro ramas, no solo en getchannel.
++ */
++static void mocha_chlist_lock(struct nvhost_master *host, const char *rama)
++{
++	unsigned long t0 = jiffies;
++
++	mutex_lock(&host->chlist_mutex);
++	mocha_chlist_espera(rama, jiffies_to_msecs(jiffies - t0));
++}
++
  /* mocha K-76b: el envoltorio publico llama al cuerpo interno con el marcador de reintento. */
  static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
  			struct nvhost_channel **channel, int ya_rescatado);
-@@ -79,18 +157,19 @@ int nvhost_alloc_channels(struct nvhost_master *host)
+@@ -78,19 +178,20 @@ int nvhost_alloc_channels(struct nvhost_master *host)
+ 		return err;
  	}
  
- 	mutex_lock(&host->chlist_mutex);
+-	mutex_lock(&host->chlist_mutex);
++	mocha_chlist_lock(host, "channel_list_init");
 +	mocha_chlist_mark("channel_list_init");
  	for (i = 0; i < max_channels; i++) {
  		ch = nvhost_alloc_channel_internal(i, max_channels);
@@ -448,7 +472,7 @@ index 0f405cb7d10..aab16ca1837 100644
  
  	return 0;
  }
-@@ -265,6 +344,14 @@ static int mocha_k76b;
+@@ -265,6 +366,14 @@ static int mocha_k76b;
  /* true a partir de late_initcall: durante el arranque no se rescata nada. */
  static bool mocha_pronto;
  
@@ -463,7 +487,7 @@ index 0f405cb7d10..aab16ca1837 100644
  static ssize_t mocha_k76b_show(struct kobject *kobj, struct kobj_attribute *attr,
  				   char *buf)
  {
-@@ -355,6 +442,61 @@ static bool mocha_k76b_permitido(void)
+@@ -355,6 +464,61 @@ static bool mocha_k76b_permitido(void)
   * Si running sigue a true o queda algo en la cola, se devuelve false y se deja el -EBUSY tal cual:
   * preferimos la camara inoperativa hasta reiniciar antes que liberar un pushbuffer en uso.
   */
@@ -525,10 +549,12 @@ index 0f405cb7d10..aab16ca1837 100644
  static bool mocha_canal_huerfano(struct nvhost_device_data *pdata,
  				struct nvhost_channel *ch)
  {
-@@ -432,12 +574,14 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
+@@ -431,13 +595,15 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
+ 
  	host = nvhost_get_host(pdata->pdev);
  
- 	mutex_lock(&host->chlist_mutex);
+-	mutex_lock(&host->chlist_mutex);
++	mocha_chlist_lock(host, "channel_map");
 +	mocha_chlist_mark("channel_map");
  	max_channels = host->info.nb_channels;
  
@@ -540,7 +566,7 @@ index 0f405cb7d10..aab16ca1837 100644
  			/*
  			 * mocha K-76a, medido 2026-11-20 en mocha (T124).  Este retorno era
  			 * completamente silencioso, y es el origen de toda la cadena que dejaba la
-@@ -472,12 +616,35 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
+@@ -472,12 +638,35 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
  					ocupado->cdma.torndown);
  				if (mocha_canal_huerfano(pdata, ocupado))
  					huerfano = ocupado;
@@ -577,7 +603,7 @@ index 0f405cb7d10..aab16ca1837 100644
  
  			/* mocha K-76b: si el dueno del canal esta muerto, se rescata y se reintenta. */
  			if (huerfano && mocha_k76b && !ya_rescatado && mocha_k76b_permitido()) {
-@@ -500,7 +667,7 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
+@@ -500,7 +689,7 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
  		ch = nvhost_check_channel(pdata);
  		if (ch)
  			ch->refcount++;
@@ -586,7 +612,7 @@ index 0f405cb7d10..aab16ca1837 100644
  		*channel = ch;
  		return 0;
  	}
-@@ -516,7 +683,7 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
+@@ -516,7 +705,7 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
  		if (index >= max_channels) {
  			pr_err("All host1x channels are mapped, BITMAP: %lu\n",
  					host->allocated_channels);
@@ -595,7 +621,7 @@ index 0f405cb7d10..aab16ca1837 100644
  			return -ENOMEM;
  		}
  	}
-@@ -525,7 +692,7 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
+@@ -525,7 +714,7 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
  	ch = host->chlist[index];
  	if (!ch || (ch->chid != NVHOST_INVALID_CHANNEL)) {
  		dev_err(&host->dev->dev, "%s: wrong channel map\n", __func__);
@@ -604,7 +630,7 @@ index 0f405cb7d10..aab16ca1837 100644
  		return -EINVAL;
  	}
  
-@@ -541,7 +708,7 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
+@@ -541,7 +730,7 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
  	if (err) {
  		dev_err(&ch->dev->dev, "%s: channel init failed\n", __func__);
  		nvhost_channel_unmap_locked(ch);
@@ -613,7 +639,7 @@ index 0f405cb7d10..aab16ca1837 100644
  		return err;
  	}
  
-@@ -556,7 +723,7 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
+@@ -556,7 +745,7 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
  		if (err) {
  			dev_err(&ch->dev->dev, "device init failed\n");
  			nvhost_channel_unmap_locked(ch);
@@ -622,7 +648,7 @@ index 0f405cb7d10..aab16ca1837 100644
  			return err;
  		}
  	}
-@@ -566,7 +733,7 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
+@@ -566,7 +755,7 @@ static int nvhost_channel_map_interno(struct nvhost_device_data *pdata,
  		nvhost_module_disable_poweroff(pdata->pdev);
  
  	dev_dbg(&ch->dev->dev, "channel %d mapped\n", ch->chid);
@@ -631,13 +657,12 @@ index 0f405cb7d10..aab16ca1837 100644
  
  	*channel = ch;
  	return 0;
-@@ -641,9 +808,12 @@ void nvhost_getchannel(struct nvhost_channel *ch)
+@@ -641,9 +830,10 @@ void nvhost_getchannel(struct nvhost_channel *ch)
  	struct nvhost_device_data *pdata = platform_get_drvdata(ch->dev);
  	struct nvhost_master *host = nvhost_get_host(pdata->pdev);
  
-+	unsigned long t0 = jiffies;	/* mocha K-95: medir la espera */
- 	mutex_lock(&host->chlist_mutex);
-+	mocha_chlist_espera("getchannel", jiffies_to_msecs(jiffies - t0));
+-	mutex_lock(&host->chlist_mutex);
++	mocha_chlist_lock(host, "getchannel");
 +	mocha_chlist_mark("getchannel");
  	ch->refcount++;
 -	mutex_unlock(&host->chlist_mutex);
@@ -645,15 +670,17 @@ index 0f405cb7d10..aab16ca1837 100644
  }
  
  void nvhost_putchannel(struct nvhost_channel *ch, int cnt)
-@@ -667,6 +837,7 @@ void nvhost_putchannel(struct nvhost_channel *ch, int cnt)
+@@ -666,7 +856,8 @@ void nvhost_putchannel(struct nvhost_channel *ch, int cnt)
+ 	pdata = platform_get_drvdata(ch->dev);
  	host = nvhost_get_host(pdata->pdev);
  
- 	mutex_lock(&host->chlist_mutex);
+-	mutex_lock(&host->chlist_mutex);
++	mocha_chlist_lock(host, "putchannel");
 +	mocha_chlist_mark("putchannel");
  	ch->refcount -= cnt;
  
  	/* WARN on negative reference, with zero reference unmap channel*/
-@@ -680,7 +851,7 @@ void nvhost_putchannel(struct nvhost_channel *ch, int cnt)
+@@ -680,7 +871,7 @@ void nvhost_putchannel(struct nvhost_channel *ch, int cnt)
  		ch->refcount = 0;
  		nvhost_channel_unmap_locked(ch);
  	}
