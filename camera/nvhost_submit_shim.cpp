@@ -319,10 +319,34 @@ static void fenceReapAdd(int fd)
     pthread_mutex_unlock(&gOpenLock);
 }
 
+/* K-101 (29-11-2026, 22:32): el provider cascas con SIGBUS dentro de este hilo
+ * (tombstone_15: 'signal 7 (SIGBUS), code 2 (BUS_ADRERR), fault addr 0xb46a3740'
+ * en libmocha_cpp_shim.so (fenceReaperThread+276)).  Dos cosas estorbaban aqui:
+ *  - los arrays de poll iban en la PILA del hilo, y el fault address es justo una
+ *    direccion de pila (0xb4...): con el hilo lanzado detached y el resto de la
+ *    pila del shim usando la misma zona, cualquier desbordamiento se convierte en
+ *    BUS_ADRERR en este punto.  Pasan a estatico, protegido por el mismo candado.
+ *  - el poll() que se llamaba era NUESTRO interceptador (definido en
+ *    mocha_cpp_shim.cpp, misma libreria): el recolector se media a si mismo, y
+ *    ahi dentro se tocan los fences que el propio recolector esta cerrando.
+ *    Ahora se usa el poll real del libc.
+ */
+typedef int (*PollFn)(struct pollfd*, unsigned long, int);
+static PollFn gRealPoll = nullptr;
+static struct pollfd pfReap[kMaxOpenFences];
+static int idxReap[kMaxOpenFences];
+
 static void* fenceReaperThread(void*)
 {
-    struct pollfd pf[kMaxOpenFences];
-    int idx[kMaxOpenFences];
+    struct pollfd* pf = pfReap;
+    int* idx = idxReap;
+    int nGuard;
+
+    if (gRealPoll == nullptr)
+        gRealPoll = (PollFn)dlsym(RTLD_NEXT, "poll");
+    if (gRealPoll == nullptr)
+        gRealPoll = (PollFn)poll;   /* ultima alternativa; no deberia hacer falta */
+
 
     for (;;) {
         int n = 0;
@@ -339,6 +363,8 @@ static void* fenceReaperThread(void*)
                 i--;
                 continue;
             }
+            if (n >= kMaxOpenFences)      /* coto explicito (K-101) */
+                break;
             pf[n].fd = gOpenFences[i].fd;
             /* BUG ENCONTRADO 2026-11-01 21:43: con events = 0 no se pide NINGUN evento, o sea
              * que poll() nunca devuelve revents y el recolector jamas veia un fence senalizado
@@ -356,7 +382,10 @@ static void* fenceReaperThread(void*)
             continue;
         }
 
-        poll(pf, (unsigned long)n, 200);
+        nGuard = n;
+        if (nGuard > kMaxOpenFences)
+            nGuard = kMaxOpenFences;
+        gRealPoll(pf, (unsigned long)nGuard, 200);
 
         pthread_mutex_lock(&gOpenLock);
         for (k = 0; k < n; k++) {
@@ -1151,6 +1180,10 @@ static void mochaVigilarAtasco(LogTagState& st) {
  * pasa por nuestro initialize() (medido: los 'K-75: initialize del vendor fallo' no aparecian).
  */
 static unsigned gErroresModulo = 0;
+/* K-100: cuantas esperas y submits hemos topado (ver el techo dentro de ioctl()). */
+static unsigned gTimeoutsTopados = 0;
+static unsigned gSubmitTimeoutsTopados = 0;
+
 static time_t gUltimoErrorModulo = 0;
 static time_t gReiniciosK97[4] = {0, 0, 0, 0};   /* ventana de reinicios propios */
 
@@ -1841,6 +1874,18 @@ extern "C" int ioctl(int fd, unsigned request, ...) {
         translated.num_relocs = legacy->num_relocs;
         translated.num_waitchks = legacy->num_waitchks;
         translated.timeout = legacy->timeout;
+        /* K-100: en nvhost un timeout de 0 es MAX_JIFFY_OFFSET, o sea infinito
+         * (nvhost_channel.c: ms != 0 ? msecs_to_jiffies(ms) : MAX_JIFFY_OFFSET).  Con el
+         * canal VI clavado es otro close() que no vuelve.  Un submit sano tarda
+         * milisegundos (sondeo propio), asi que 3000 ms de techo no molesta. */
+        if (translated.timeout == 0u || translated.timeout >= 10000u) {
+            translated.timeout = 3000u;
+            gSubmitTimeoutsTopados++;
+            if (gSubmitTimeoutsTopados == 1u || (gSubmitTimeoutsTopados % 50u) == 0u)
+                __android_log_print(ANDROID_LOG_WARN, "mocha-hal30",
+                        "K-100: submit con timeout %u topado a 3000 ms (#%u)",
+                        legacy->timeout, gSubmitTimeoutsTopados);
+        }
         /* The whole point of this shim: the 32 bit fallback struct cannot
          * carry these flags and the kernel then drops the sync fence fd. */
         translated.flags = legacy->flags | extraFlags();
@@ -1982,6 +2027,47 @@ extern "C" int ioctl(int fd, unsigned request, ...) {
                 memcpy(argp, &op, sizeof(op));
                 return 0;
             }
+        }
+    }
+
+    /* K-100 (29-11-2026, tarde): techo a las esperas de syncpoint.
+     *
+     * Reproducido con una grabacion de video: el canal VI se clava en el kernel
+     * ('host1x cdma_timeout_handler: timeout: 22 (vi.0_2) ctx ..., HW thresh 11, done 12'
+     * y 'vi vi.0: TIMEOUT 0'), el blob pide su espera con timeout=-1 (infinito) y esa
+     * ioctl no vuelve nunca.  Volcado del provider clavado con debuggerd -b: el hilo
+     * principal y HwBinder:3623_1 parados en
+     *     __ioctl <- ioctl <- /system/vendor/lib/libmocha_cpp_shim.so (ioctl+386)
+     * Como close() no responde, el CameraServiceWatchdog de cameraserver aborta a los
+     * ~30 s (tombstone_14: signal 6 en CameraServiceWatchdog::threadLoop, con el hilo
+     * principal metido en BpHwCameraDeviceSession::close) y se cae todo: provider
+     * reiniciado y 'Could not open camera session: No such file or directory (-2)'
+     * reintentando 25 veces.  Lo que se ve como "la camera revienta tras grabar video"
+     * es, en el fondo, cameraserver abortando por nuestra espera infinita.
+     *
+     * En marcha sana estas esperas se senalan en ~1 ms (sondeo propio: media 0-1 ms,
+     * max 35 ms), asi que un techo de 3 s no interfiere con nada y en cambio garantiza
+     * que close() vuelva: el kernel devuelve -ETIME, el blob ve el error, y K-97 puede
+     * recuperar la sesion en vez de tumbar cameraserver.
+     */
+    if (esNvhost && argp != nullptr) {
+        unsigned nr1 = request & 0xffu;
+        unsigned sz1 = (request >> kIocSizeShift) & 0x3fffu;
+        int32_t* campo = nullptr;
+        if (nr1 == 3 && sz1 >= sizeof(CtrlWait))
+            campo = &((CtrlWait*)argp)->timeout;
+        else if (nr1 == 6 && sz1 >= sizeof(CtrlWaitex))
+            campo = &((CtrlWaitex*)argp)->timeout;
+        else if (nr1 == 9 && sz1 >= sizeof(CtrlWaitmex))
+            campo = &((CtrlWaitmex*)argp)->timeout;
+        if (campo != nullptr && (*campo < 0 || *campo > 5000)) {
+            *campo = 3000;
+            gTimeoutsTopados++;
+            if (gTimeoutsTopados == 1u || (gTimeoutsTopados % 20u) == 0u)
+                __android_log_print(ANDROID_LOG_WARN, "mocha-hal30",
+                        "K-100: espera nr=%u con timeout absurdo topada a 3000 ms (#%u); "
+                        "si aparece, el canal esta clavado: eso es lo que antes mataba "
+                        "cameraserver", nr1, gTimeoutsTopados);
         }
     }
 
