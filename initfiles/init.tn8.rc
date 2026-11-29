@@ -135,4 +135,22 @@ on property:sys.boot_completed=1
     setprop service.adb.tcp.port 5555
     stop adbd
     start adbd
+
+# MOCHA-A13 (28-11 23:5x): el provider de camara ya no esta en "class hal" (parche
+# hardware/interfaces 0005): arrancarlo durante el boot pone trafico host1x de camara en pleno
+# arranque y se mide contra el allocator de gralloc. Cronologia medida en el boot de b71 (23:09):
+#   23:09:22  mocha-hal30 (provider) GET_WAITBASE/GET_SYNCPOINT en /dev/nvhost-isp, canales vi/isp
+#   23:09:25  ultima linea util de SurfaceFlinger ("Gralloc3: mapper 3.x is not supported")
+#   despues  allocator@2.0-service (pid 244) con un hilo clavado en nvhost_getchannel, o sea
+#            mutex_lock(&host->chlist_mutex); su allocate() HIDL no contesta; el hilo RenderEngine
+#            de SF esta en GLESRenderEngine::create -> GraphicBuffer -> BpHwAllocator::allocate;
+#            el hilo principal de SF espera en RenderEngineThreaded::getMaxTextureSize dentro de
+#            SurfaceFlinger::init, asi que SF NUNCA registra "SurfaceFlinger". system_server:
+#            "Blocked in handler on main thread" + watchdog, zygote relanzado: la tableta no
+#            enciende. Con esto el provider arranca con el boot ya terminado (SF y gralloc operando).
+# Como el libcameraservice de A13 no reenumera los proveedores que aparecen tarde, se relanza
+# cameraserver justo despues.
+on property:sys.boot_completed=1
+    start vendor.camera-provider-2-4
+    restart cameraserver
 # =====================================================================

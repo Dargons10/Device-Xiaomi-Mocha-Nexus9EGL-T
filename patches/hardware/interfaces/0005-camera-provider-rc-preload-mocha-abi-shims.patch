@@ -1,8 +1,8 @@
 From 9a23d277993df2e5e1bc1ee3782be851a734c4c3 Mon Sep 17 00:00:00 2001
 From: Dargons10 <jdamr2p@gmail.com>
 Date: Wed, 28 Oct 2026 08:05:39 +0100
-Subject: [PATCH] camera provider rc: preload the mocha ABI shims in this
- service only
+Subject: [PATCH] camera provider rc: preload the mocha ABI shims, and keep the
+ provider out of the boot sequence
 
 Android 12 no longer consumes TARGET_LD_SHIM_LIBS, and RTLD_GLOBAL from
 camera.tegra.so was measured not to reach the symbols of blobs loaded through
@@ -11,16 +11,42 @@ LD_PRELOAD: libmocha_cpp_shim.so (legacy std::ios_base::Init names),
 libmocha_sensor_shim.so, libshim_atomic.so. Global LD_PRELOAD was measured to
 break APEX binaries, hence this scoped form. Remove the setenv line to revert.
 
-Change-Id: I67401ae208e0a905a9bea4fa7018d8cf570c775c
----
- ...droid.hardware.camera.provider@2.4-service.rc | 16 ++++++++++++++++
- 1 file changed, 16 insertions(+)
-
+The service is also taken out of "class hal" and left disabled (device/xiaomi/
+mocha/initfiles/init.tn8.rc starts it on sys.boot_completed and restarts
+cameraserver, because A13 libcameraservice never re-enumerates providers that
+appear late). Measured on the b71 boot at 23:09: with the provider in class hal
+the blob opens its vi/isp channels at +22 s, the gralloc allocator thread then
+stalls in the kernel inside nvhost_getchannel -> mutex_lock(&host->chlist_mutex),
+its HIDL allocate() never answers, SurfaceFlinger blocks in
+GLESRenderEngine::create -> getMaxTextureSize and never registers
+"SurfaceFlinger", system_server reports "Blocked in handler on main thread" and
+the tablet never finishes booting. The same signature appears in 20 dumps of
+/data/anr from earlier sessions (18:27-18:36, 20:24, 23:10-23:16), so it is a
+pre-existing host1x race, not a b71 regression.
 diff --git a/camera/provider/2.4/default/android.hardware.camera.provider@2.4-service.rc b/camera/provider/2.4/default/android.hardware.camera.provider@2.4-service.rc
-index f7ac9f83e..b011c70c5 100644
+index f7ac9f83e..74e27c4d2 100644
 --- a/camera/provider/2.4/default/android.hardware.camera.provider@2.4-service.rc
 +++ b/camera/provider/2.4/default/android.hardware.camera.provider@2.4-service.rc
-@@ -6,3 +6,19 @@ service vendor.camera-provider-2-4 /vendor/bin/hw/android.hardware.camera.provid
+@@ -1,8 +1,37 @@
+ service vendor.camera-provider-2-4 /vendor/bin/hw/android.hardware.camera.provider@2.4-service
+     interface android.hardware.camera.provider@2.4::ICameraProvider legacy/0
+-    class hal
++    # [mocha] MOCHA-A13 (28-11 23:5x): este servicio ya NO esta en "class hal", queda "disabled" y
++    # lo arranca init.tn8.rc en sys.boot_completed. Motivo medido en el arranque de b71 (23:09):
++    # al estar en class hal el provider arranca con el resto de HALs y a los 22 s el blob abre sus
++    # canales vi/isp (nvhost_channelctl GET_WAITBASE, /dev/nvhost-isp), y justo despues el hilo del
++    # allocator de gralloc se clava en el kernel en nvhost_getchannel -> mutex_lock(&host->chlist_mutex).
++    # El allocator no responde a su HIDL, SurfaceFlinger (GLESRenderEngine::create -> GraphicBuffer ->
++    # BpHwAllocator::allocate) se queda esperando en getMaxTextureSize y nunca registra el servicio
++    # "SurfaceFlinger": system_server "Blocked in handler on main thread", zygote se relanza y la
++    # tableta no llega a encender. Mismo patron en 20 volcados de /data/anr de sesiones previas
++    # (18:27-18:36, 20:24, 23:10-23:16): es una carrera previa, no un fallo de b71.
++    # Retrasar el provider deja el arranque sin trafico host1x de camara; como el libcameraservice de
++    # A13 no vuelve a mirar cuando el proveedor aparece tarde (no hay callback de alta), init.tn8.rc
++    # relanza cameraserver despues de arrancarlo.
++    disabled
+     user cameraserver
+     group audio camera input drmrpc
      ioprio rt 4
      capabilities SYS_NICE
      task_profiles CameraServiceCapacity MaxPerformance
@@ -40,6 +66,3 @@ index f7ac9f83e..b011c70c5 100644
 +    # fase del ejecutable (medido 2026-10-28: 'CANNOT LINK EXECUTABLE ... has text
 +    # relocations'), lo que dejo al provider sin arrancar. Ver CameraWrapper.cpp.
 +    setenv LD_PRELOAD /vendor/lib/libmocha_cpp_shim.so:/vendor/lib/libmocha_sensor_shim.so:/vendor/lib/libshim_atomic.so
--- 
-2.47.3
-
