@@ -31,6 +31,8 @@ extern "C" int close(int __fd);
  * por el mismo motivo que readlink/close: no queremos arrastrar <unistd.h>. */
 extern "C" ssize_t pread(int __fd, void* __buf, size_t __count, off_t __offset);
 extern "C" int open(const char* __path, int __flags, ...);
+extern "C" ssize_t read(int __fd, void* __buf, size_t __count);
+extern "C" void _exit(int __status);   /* K-97: salida inmediata, sin destructores estaticos */
 #include <fcntl.h>
 #include <stdio.h>
 #include <errno.h>
@@ -1077,9 +1079,122 @@ static unsigned gLogDumped = 0;
 typedef int (*LogPrintFn)(int, const char*, const char*, ...);
 static LogPrintFn gRealLogPrint = nullptr;
 
+/* ---- detector del bucle del blob (complemento de K-97) ----------------------
+ * Medido el 29-11-2026 tras grabar un video: el hilo 3172 del provider entra en un bucle
+ * cerrado repitiendo 'Waiting on the syncpt semaphore failed 0x2' (0x2 = NvError_TimedOut)
+ * y el propio limitador de log conto las repeticiones por segundo:
+ *     "[limite] tag nvos:dbg: '...' repetida 292655 veces mas en ese segundo"
+ *     "[limite] tag nvos:dbg: '...' repetida 258140 veces mas en ese segundo"
+ * o sea ~300.000 vueltas por segundo comiendose la CPU, aparte de dejar la camara
+ * inservible hasta que el provider se relance.  Con la sesion frita, la reapertura falla en
+ * cadena: 'getStaticInfo-- error [0x70001]' -> 'No such device (-19)' -> 'initialize: ... (-22)'.
+ *
+ * Este detector NO depende de que la peticion pase por el envoltorio C++: los -22 se quedaban
+ * en libcameraservice, y por eso el contador de K-97 en Camera3Wrapper no llegaba a disparar.
+ * Aqui se mide la patología directamente, que es lo que de verdad separa una sesion sana de
+ * una frita.  Contrastado: en una sesion NORMAL ese mismo mensaje tambien aparece, pero a
+ * ~2.200/s (medicion del 2026-11-02: 35.775 lineas en 16 s), asi que el umbral va muy arriba.
+ *
+ * Perillas: /data/local/tmp/mocha-wedge-reps (repeticiones por segundo para AVISAR; 20000)
+ * y /data/local/tmp/mocha-wedge-errors (errores de modulo seguidos para reiniciar; 3, 0=apagado).
+ *
+ * OJO, medido el 29-11-2026 a las 14:33: la primera version de este detector mataba el
+ * provider por la VELOCIDAD del flood, y fue un ERROR.  Con la preview funcionando y los
+ * frames saliendo ('submit#6000 ... -> ok', 'sondeo: 7200/6172 fences senalizados (media 67 ms,
+ * 0 nunca senalizados)') el flood tambien iba a ~150.000/s.  Y tras matar dos providers
+ * seguidos Android DESHABILITO com.android.camera2 ('unable to resolve Intent'), o sea el
+ * detector agresivo dejaba la camara peor de lo que estaba.  Los umbrales de flood se solapan
+ * (frito: 100k-290k/s; sano: 150k/s), asi que aqui el flood SOLO avisa y lo que mata es un
+ * error concreto del modulo (getStaticInfo / No such device), que es el que de verdad
+ * corresponde a una sesion irrecuperable.  Anadido ademas un PRESUPUESTO de reinicios para no
+ * entrar nunca en bucle (los reinicios encadenados son lo que deshabilito la app).
+ */
+static unsigned gAtascoSeguidos = 0;
+
+static int mochaWedgeKnob(const char* path, int fallback) {
+    int v = fallback;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        char buf[32] = {0};
+        ssize_t n = read(fd, buf, sizeof buf - 1);
+        close(fd);
+        if (n > 0) {
+            buf[n] = 0;
+            v = (int) strtol(buf, nullptr, 10);
+        }
+    }
+    return v;
+}
+
+/* Flood: solo informativo.  No decide nada (ver el comentario de arriba). */
+static void mochaVigilarAtasco(LogTagState& st) {
+    if (st.repeats == 0) return;
+    if (strstr(st.last, "syncpt semaphore failed") == nullptr) return;
+    const int umbralReps = mochaWedgeKnob("/data/local/tmp/mocha-wedge-reps", 20000);
+    if ((int) st.repeats < umbralReps) { gAtascoSeguidos = 0; return; }
+    gAtascoSeguidos++;
+    if (gAtascoSeguidos != 3 && (gAtascoSeguidos % 30) != 0) return;   /* un aviso y ya esta */
+    char msg[200];
+    snprintf(msg, sizeof msg,
+            "K-97 (aviso, no Mato): blob repitiendo 'syncpt semaphore failed' %u veces/seg (llevo %u s asi)",
+            st.repeats, gAtascoSeguidos);
+    __android_log_write(ANDROID_LOG_WARN, "mocha-hal30", msg);
+}
+
+/* ---- K-97 de verdad: errores del modulo de camara, no flood -------------------
+ * 'NvCameraHal3Core: getStaticInfo-- error [0x70001]' y 'HAL_getCameraInfo: Unable to
+ * allocate static info: No such device (-19)' son la firma de que el blob de 2015 ya no puede
+ * re-crear el dispositivo: es lo que sale despues de grabar video y lo que deja la camara
+ * muerta hasta que el provider se relanza (comprobado a mano).  Se cuentan aqui porque esos
+ * mensajes salen del propio proceso del provider por __android_log_print, o sea pasan por la
+ * funcion que ya tenemos interpuesta, y porque el -22 con el que se queja libcameraservice no
+ * pasa por nuestro initialize() (medido: los 'K-75: initialize del vendor fallo' no aparecian).
+ */
+static unsigned gErroresModulo = 0;
+static time_t gUltimoErrorModulo = 0;
+static time_t gReiniciosK97[4] = {0, 0, 0, 0};   /* ventana de reinicios propios */
+
+static void mochaVigilarErroresDeModulo(const char* txt) {
+    if (txt == nullptr) return;
+    const bool esError = strstr(txt, "getStaticInfo-- error") != nullptr ||
+                         strstr(txt, "Unable to allocate static info") != nullptr;
+    const time_t ahora = time(nullptr);
+    if (!esError) return;
+    /* solo cuenta errores SEGUIDOS (ventana de 5 s), no aislados */
+    if (gUltimoErrorModulo != 0 && ahora - gUltimoErrorModulo > 5) gErroresModulo = 0;
+    gUltimoErrorModulo = ahora;
+    gErroresModulo++;
+    const int umbral = mochaWedgeKnob("/data/local/tmp/mocha-wedge-errors", 3);
+    if (umbral <= 0 || (int) gErroresModulo < umbral) return;
+
+    /* PRESUPUESTO: como mucho 4 reinicios propios en 5 minutos.  Si se supera, NO se mata el
+     * proceso: los reinicios encadenados hacen que Android deshabilite la app de camara. */
+    for (int i = 0; i < 4; i++) {
+        if (gReiniciosK97[i] != 0 && ahora - gReiniciosK97[i] < 300) {
+            char msg[190];
+            snprintf(msg, sizeof msg,
+                    "K-97: %u errores de modulo seguidos, pero ya llevo %d reinicios en 5 min: NO me reinicio (bucle evitado)",
+                    gErroresModulo, i + 1);
+            __android_log_write(ANDROID_LOG_WARN, "mocha-hal30", msg);
+            gErroresModulo = 0;
+            return;
+        }
+    }
+    for (int i = 3; i > 0; i--) gReiniciosK97[i] = gReiniciosK97[i-1];
+    gReiniciosK97[0] = ahora;
+    gErroresModulo = 0;
+    char msg[190];
+    snprintf(msg, sizeof msg,
+            "K-97: %d errores de modulo seguidos ('getStaticInfo'/'No such device'): ME REINICIO para sanar la camara",
+            umbral);
+    __android_log_write(ANDROID_LOG_WARN, "mocha-hal30", msg);
+    _exit(0);   /* init relanza el provider: comprobado a mano que deja la camara funcionando */
+}
+
 static void logTagFlush(LogTagState& st) {
     if (st.repeats == 0)
         return;
+    mochaVigilarAtasco(st);
     /* OJO: usamos __android_log_write, NO __android_log_print: esa funcion si la
      * interponemos, y llamar a la nuestra mientras sujetamos gLogLock seria un deadlock
      * (el mutex no es recursivo). __android_log_write no esta interpuesta. */
@@ -1109,6 +1224,16 @@ extern "C" int __android_log_print(int prio, const char* tag, const char* fmt, .
     if (prio > ANDROID_LOG_DEBUG) {
         /* INFO/WARN/ERROR no se tocan: aqui solo limitamos el depurado (VERBOSE y DEBUG),
          * que es lo que inunda. Asi nuestros propios diagnosticos no pasan por el filtro. */
+        if (prio >= ANDROID_LOG_ERROR) {
+            /* K-97: espiar los errores del modulo sin alterar la salida (copia del va_list). */
+            char esp[200];
+            esp[0] = 0;
+            va_list cp2;
+            va_copy(cp2, ap);
+            vsnprintf(esp, sizeof esp, fmt, cp2);
+            va_end(cp2);
+            mochaVigilarErroresDeModulo(esp);
+        }
         int r = __android_log_vprint(prio, tag, fmt, ap);
         va_end(ap);
         return r;

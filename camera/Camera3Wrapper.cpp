@@ -246,6 +246,21 @@ static void k97IntentarReinicio(const char* motivo)
     if (rotas < umbral) return;
     const long long t = k97AhoraMs();
     if (t - gUltimoReinicioK97.load() < 15000) return;   /* como mucho uno cada 15 s */
+    /* Presupuesto: medido el 29-11-2026, los reinicios encadenados hacen que Android
+     * DESHABILITE la app de camara ('unable to resolve Intent' al abrirla), o sea un detector
+     * con prisa deja la camara peor de lo que estaba.  Maximo 3 reinicios en 5 minutos. */
+    static long long historial[3] = {0, 0, 0};
+    int recientes = 0;
+    for (int i = 0; i < 3; i++) {
+        if (historial[i] != 0 && t - historial[i] < 300000) recientes++;
+    }
+    if (recientes >= 3) {
+        openNote("K-97: %d aperturas rotas pero ya %d reinicios en 5 min: NO me reinicio (bucle evitado)", rotas, recientes);
+        gAperturasRotas = 0;
+        return;
+    }
+    for (int i = 2; i > 0; i--) historial[i] = historial[i-1];
+    historial[0] = t;
     gUltimoReinicioK97 = t;
     gAperturasRotas = 0;
     openNote("K-97: %s; %d aperturas seguidas rotas y el dispositivo stock no se recrea: ME REINICIO (init lo relanza)",
