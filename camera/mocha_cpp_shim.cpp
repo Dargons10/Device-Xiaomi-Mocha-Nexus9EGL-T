@@ -19,9 +19,80 @@
  * descartaria la dependencia) y ademas se fuerza --no-as-needed.
  */
 
+#include <cstdlib>
 #include <ios>
 #include <new>
 #include <stdexcept>
+
+/* =========================================================================
+ * MOCHA-A13 (29-11): interposicion de operator new para el Looper heredado.
+ *
+ * CAUSA RAIZ del pete del obturador (SIGABRT en el hilo "sensor looper t" del provider,
+ * reproducible: tombstone_06 de 28-11 23:44 y tombstone_07 de 29-11 12:05, y el pid del
+ * provider saltando 2215->2700 / 238->3153 justo al pulsar el boton real del obturador):
+ *
+ *   backtrace: abort <- libutils!android::VectorImpl::_grow+458 <- VectorImpl::push <-
+ *              Looper::pollInner+836 <- Looper::pollOnce+58 <-
+ *              camera.vendor.tegra.so!android::LooperThread::threadLoop+14
+ *   Desmontando /system/lib/libutils.so en Thumb, el abort de _grow+458 pertenece a
+ *     LOG_ALWAYS_FATAL_IF(__builtin_mul_overflow(new_capacity, mItemSize, &new_alloc_size),
+ *                         "new_alloc_size overflow");
+ *   (cadenas localizadas en .rodata: "__builtin_mul_overflow(new_capacity, mItemSize,
+ *    &new_alloc_size)" / "new_alloc_size overflow"). Con new_capacity pequeno, lo unico que
+ *   puede desbordar es mItemSize: o sea, el Vector<Response> mResponses del Looper tiene el
+ *   tamano de elemento APORREADO => memoria del objeto pisada.
+ *
+ *   Medida en el blob (vendor/xiaomi/mocha/proprietary/lib/hw/camera.vendor.tegra.so,
+ *   desmontaje Thumb; PLT en 0x17a80, stubs de 12 bytes, cabecera de 16):
+ *     android::NvDeviceOrientation::NvDeviceOrientation() en 0x2851c:
+ *        0x2854c  movs r0, #104              <- sizeof(android::Looper) SEGUN cabeceras 2015
+ *        0x2854e  blx  <operator new>
+ *        0x28556  blx  <android::Looper::Looper(bool)>   (stub .plt+0x8fc)
+ *   y el LooperThread lo usa: 0x282d9 android::LooperThread::threadLoop() llama a
+ *   <android::Looper::pollOnce(int,int*,int*,void**)> (stub .plt+0x8e4, en 0x282e6 =
+ *   threadLoop+13, que es el +14 del backtrace) y <android::Looper::addFd...> (.plt+0x968).
+ *
+ *   En cambio ANDROID 13 construye su Looper mucho mas grande: desmontando
+ *   /system/lib/libutils.so!android::Looper::Looper(bool) (0xfd20) los desplazamientos que
+ *   escribe sobre `this` salen de add.w rX, r4, {16,20,52,72,104} y el store mas alejado esta
+ *   en [rN,#132]. 104 bytes no llegan: el ctor de A13 escribe 30-60 bytes MAS ALLA del bloque
+ *   que reservo el blob => corrompe el chunk vecino de heap. El fallo se manifiesta cuando
+ *   llega el primer evento del sensor de orientacion: pollInner hace mResponses.push(...) y
+ *   ahi el Vector ya tiene mItemSize/mCount aporreados -> overflow -> abort. Por eso la
+ *   preview va bien y el obturador (que activa el sensor de orientacion) mata el provider.
+ *
+ * ARREGLLO: dar al blob el hueco que su sizeof de 2015 no preve. Se interpone operator new
+ * SOLO para esa talla y se le anade holgado; todo lo demas sigue usando malloc igual que antes,
+ * y el operator delete de libc++ es free() pelado, asi que no hay desajuste de free.
+ * NO se sustituye la clase Looper: en este proceso tambien la usan libbinder/libhidl con el
+ * layout de A13 (pollOnce->pollInner es una llamada directa, no interponibles), asi que
+ * reimplantarla romperia el propio provider.
+ * ========================================================================= */
+
+/* sizeof(android::Looper) en las cabeceras de Android 5/6, medido en el PLT del blob. */
+#define MOCHA_LEGACY_LOOPER_SIZE 104u
+/* Holgado: el ctor de A13 escribe hasta [this+132]; se da margen de sobra. */
+#define MOCHA_LEGACY_LOOPER_SLACK 256u
+
+static inline void* mocha_operator_new(size_t size)
+{
+    if (size == MOCHA_LEGACY_LOOPER_SIZE) {
+        size += MOCHA_LEGACY_LOOPER_SLACK;
+    }
+    void* p = malloc(size ? size : 1u);
+    if (p == nullptr) {
+        throw std::bad_alloc();
+    }
+    return p;
+}
+
+/* Nombres tal y como los importa el blob (32 bits: size_t se machala 'j'). */
+extern "C" void* _Znwj(size_t size) { return mocha_operator_new(size); }
+extern "C" void* _Znaj(size_t size) { return mocha_operator_new(size); }
+/* Y por si algn modulo del proceso usa la variante 'm' (size_t canonica). */
+extern "C" void* _Znwm(size_t size) { return mocha_operator_new(size); }
+extern "C" void* _Znam(size_t size) { return mocha_operator_new(size); }
+
 
 /*
  * Definiciones de la ABI GNU libstdc++ (namespace `std::` a secas, SIN `__1`) que libc++
