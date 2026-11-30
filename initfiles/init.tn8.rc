@@ -108,9 +108,20 @@ on property:sys.boot_completed=1
 # AndroidRuntime.cpp:842) al arrancar la VM del zygote. Se pone con setprop en vez de en
 # build.prop porque build/make/target/product/runtime_libart.mk define
 # dalvik.vm.usejit=true despues (en build.prop gana la ultima linea).
-# Reactivar: quitar este bloque (es una mejora de rendimiento pendiente, no de arranque).
+# MEDIDO el 30-11-2026: con el JIT encendido EN ARRANQUE la tablet vuelve a quedarse en el
+# bootanimation por crash-loop de system_server (42 lineas 'art::jit::JitMemoryRegion::
+# AllocateCode' + 'mspace_malloc' en el log persistente).  Con el sistema ya arriba, en cambio,
+# si aguanta: 15+ min de uso (apps, camara, video) sin un solo fallo de JIT, y el arranque en
+# frio de Ajustes pasa de 12,4 s a 11,3 s (el JIT NO es la causa de la lentitud: ~8 %).
+# O sea que el fallo esta en el arranque, no en el uso: pinta de presion del espacio de
+# direccionamiento de 32 bits (vmalloc=400M + heapsize=512m) al crear el mspace de la region de
+# codigo JIT, y ART no comprueba el resultado.
+# Se deja APAGADO por defecto y se pide por cmdline con androidboot.mocha_jit=1 (init lo traduce
+# a ro.boot.mocha_jit), que es la forma de probar hipotesis sin recompilar.
 on early-init
     setprop dalvik.vm.usejit false
+on property:ro.boot.mocha_jit=1
+    setprop dalvik.vm.usejit true
 # =============================================================================
 
 # ==== MOCHA-A13: adb por TCP (transporte de trabajo) =================
