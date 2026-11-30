@@ -59,7 +59,7 @@ index 0c6a6da8c04..8338ba0824f 100644
  
  	if ((val & BQ2419x_CHRG_STATE_MASK) == BQ2419x_CHRG_STATE_CHARGE_DONE) {
 diff --git a/drivers/power/bq27x00_battery.c b/drivers/power/bq27x00_battery.c
-index 06489bc084a..d1b043cf780 100644
+index 06489bc084a..04f1ffc7b09 100644
 --- a/drivers/power/bq27x00_battery.c
 +++ b/drivers/power/bq27x00_battery.c
 @@ -363,6 +363,8 @@ struct bq27x00_device_info {
@@ -71,7 +71,7 @@ index 06489bc084a..d1b043cf780 100644
  
  	/* Gauge latcheado tras un corte brusco de tension: ver
  	 * bq27x00_heal_latched_gauge. */
-@@ -1206,6 +1208,80 @@ static int bq27x00_voltage_soc_cap(struct bq27x00_device_info *di)
+@@ -1206,6 +1208,95 @@ static int bq27x00_voltage_soc_cap(struct bq27x00_device_info *di)
   * triple (SOC, mAh ahora, mAh lleno) para que CAPACITY, CHARGE_NOW y CHARGE_FULL
   * no se contradigan entre si.
   */
@@ -117,6 +117,21 @@ index 06489bc084a..d1b043cf780 100644
 +	return val;
 +}
 +
++/* mocha K-98b (30-11-2026): una capacidad del gauge es creible solo si esta cerca del
++ * diseno.  Medido en el mocha: FCC/TRUEFCC han dado 131, 187, 191, 947, 1158 y 3635 mAh en
++ * dias distintos para la misma celda, mientras el contador de coulombs dice ~1140 mAh
++ * (148 mAh por 13 puntos; y del 54 % al 20 % en 27 min con ~600 mA de media, que tampoco
++ * cuadra con 3635).  Publicar el maximo de esas dos cifras alimenta autonomia, avisos de
++ * bateria baja y apagados con numeros que cambian de un arranque a otro. */
++static bool mocha_cap_plausible(const struct bq27x00_device_info *di, int fcc)
++{
++	if (fcc <= 0 || di->charge_design_full <= 0)
++		return false;
++	/* entre el 25 % y el 120 % del diseno: por debajo de ahi el gauge no esta aprendiendo */
++	return fcc * 4 >= di->charge_design_full &&
++	       fcc * 10 <= di->charge_design_full * 12;
++}
++
 +static void mocha_aprende_fcc(struct bq27x00_device_info *di, int soc)
 +{
 +	int cc, d_cc, d_soc, est;
@@ -128,7 +143,7 @@ index 06489bc084a..d1b043cf780 100644
 +	if (mocha_cc_prev_valid) {
 +		d_cc = cc - mocha_cc_prev;
 +		d_soc = soc - mocha_soc_prev;
-+		if (abs(d_soc) >= 3 && abs(d_cc) >= 5 && abs(d_cc) < 2500 &&
++		if (abs(d_soc) >= 4 && abs(d_cc) >= 20 && abs(d_cc) < 1500 &&
 +		    ((d_cc > 0 && d_soc < 0) || (d_cc < 0 && d_soc > 0))) {
 +			est = (int)((long)abs(d_cc) * 100 / abs(d_soc));
 +			if (di->charge_design_full > 0 && est > di->charge_design_full)
@@ -152,7 +167,7 @@ index 06489bc084a..d1b043cf780 100644
  static void bq27x00_pick_published_model(struct bq27x00_device_info *di)
  {
  	int gauge_soc = -1;
-@@ -1291,6 +1367,18 @@ static void bq27x00_pick_published_model(struct bq27x00_device_info *di)
+@@ -1291,6 +1382,18 @@ static void bq27x00_pick_published_model(struct bq27x00_device_info *di)
  			true_soc, di->pub_soc,
  			di->pub_model ? "true" : "gauge", di->cache.flags);
  
@@ -171,7 +186,7 @@ index 06489bc084a..d1b043cf780 100644
  	cap = bq27x00_voltage_soc_cap(di);
  	if (cap < di->pub_soc) {
  		dev_info_ratelimited(di->dev,
-@@ -1387,14 +1475,10 @@ static int bq27x00_battery_get_property(struct power_supply *psy,
+@@ -1387,14 +1490,13 @@ static int bq27x00_battery_get_property(struct power_supply *psy,
  		break;
  	case POWER_SUPPLY_PROP_CHARGE_NOW:
  		bq27x00_pick_published_model(di);
@@ -185,17 +200,33 @@ index 06489bc084a..d1b043cf780 100644
 -				 : di->cache.full_charge_cap) / 100;
 +		/* mAh coherentes con el % publicado y con la unica capacidad (K-98): si no,
 +		 * BatteryStats calcula autonomia con una cifra y la UI pinta otra. */
++		if (di->pub_fcc <= 0 && !mocha_cap_plausible(di, di->cache.full_charge_cap) &&
++		    !mocha_cap_plausible(di, di->cache.true_fcc))
++			return -ENODATA;	/* K-98b: sin capacidad creible, no inventamos mAh */
 +		if (di->pub_soc >= 0 && di->pub_fcc > 0)
 +			val->intval = 1000 * di->pub_soc * di->pub_fcc / 100;
  		else
  			val->intval = 1000 * (di->pub_model ?
  					di->cache.true_cap : di->cache.remain_cap);
-@@ -1402,8 +1486,9 @@ static int bq27x00_battery_get_property(struct power_supply *psy,
+@@ -1402,8 +1504,22 @@ static int bq27x00_battery_get_property(struct power_supply *psy,
  		break;
  	case POWER_SUPPLY_PROP_CHARGE_FULL:
  		bq27x00_pick_published_model(di);
 -		ret = bq27x00_simple_value(1000 * (di->pub_model ?
 -				di->cache.true_fcc : di->cache.full_charge_cap), val);
++		/* K-98b: sin aprendizaje y con las cifras del gauge fuera de rango, no
++		 * inventamos: decimos que no lo sabemos.  healthd y BatteryStats funcionan
++		 * con solo CAPACITY (asi trabajan muchos dispositivos viejos); lo que no
++		 * puede pasar es que la autonomia pronosticada cambie 20 veces de un
++		 * arranque a otro. */
++		if (di->pub_fcc <= 0 && !mocha_cap_plausible(di, di->cache.full_charge_cap) &&
++		    !mocha_cap_plausible(di, di->cache.true_fcc)) {
++			dev_info_ratelimited(di->dev,
++				"mocha K-98b: FCC=%d TRUEFCC=%d mAh no son creibles para %d mAh de diseno: CHARGE_FULL se reporta como no disponible\n",
++				di->cache.full_charge_cap, di->cache.true_fcc,
++				di->charge_design_full);
++			return -ENODATA;
++		}
 +		ret = bq27x00_simple_value(1000 * (di->pub_fcc > 0 ? di->pub_fcc :
 +				(di->pub_model ? di->cache.true_fcc
 +				 : di->cache.full_charge_cap)), val);
