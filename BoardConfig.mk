@@ -65,13 +65,18 @@ TARGET_NEEDS_PLATFORM_TEXT_RELOCATIONS := true
 #TARGET_LD_SHIM_LIBS += /system/vendor/lib/hw/camera.tegra.so|/system/vendor/lib/libcamera_shim.so
 
 # dexpre-opt
-  ifeq ($(HOST_OS),linux)
-  ifneq ($(TARGET_BUILD_VARIANT),eng)
+# MOCHA-A13 (30-11-2026): precompilar TAMBIEN las apps del sistema, y tambien en variant eng, que
+# es la que construimos: el bloque anterior estaba dentro de 'ifneq (...,eng)' y en nuestras builds
+# no se aplicaba, asi que /data/dalvik-cache eran 6,3 MB y las apps venian sin .odex.
+# Medido: con las apps compiladas, el arranque en frio de Ajustes pasa de 11-12 s a 2,4 s
+# (factor 5).  Hay sitio: el sistema ocupa 1307 MB y APP tiene 1510 MB libres.
+# El coste es de compilacion y de tamano de system.img.
+ifeq ($(HOST_OS),linux)
+    WITH_DEXPREOPT := true
     WITH_DEXPREOPT_DEBUG_INFO := false
     USE_DEX2OAT_DEBUG := false
     DONT_DEXPREOPT_PREBUILTS := true
-    WITH_DEXPREOPT_BOOT_IMG_AND_SYSTEM_SERVER_ONLY := true
-  endif
+    WITH_DEXPREOPT_BOOT_IMG_AND_SYSTEM_SERVER_ONLY := false
 endif
 
 #ELF
