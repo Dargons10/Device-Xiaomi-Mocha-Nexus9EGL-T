@@ -1275,6 +1275,69 @@ index 70293f4c5b..847e9c4b37 100644
      // Default number of messages to store in eviction log
      static const size_t DEFAULT_EVENT_LOG_LENGTH = 100;
  
+diff --git a/services/camera/libcameraservice/CameraServiceWatchdog.cpp b/services/camera/libcameraservice/CameraServiceWatchdog.cpp
+index e101dd32b0..ca122737d6 100644
+--- a/services/camera/libcameraservice/CameraServiceWatchdog.cpp
++++ b/services/camera/libcameraservice/CameraServiceWatchdog.cpp
+@@ -18,8 +18,42 @@
+ 
+ #include "CameraServiceWatchdog.h"
+ 
++#include <cutils/properties.h>
++#include <stdlib.h>
++
+ namespace android {
+ 
++/* MOCHA-A13 (K-102, 30-11-2026): el plazo de 10 s no vale para este HAL.
++ *
++ * Medido hoy en el mocha al parar una grabacion de video (tombstone_21):
++ *   CameraServiceWatchdog triggering abort for pid: 320   -> signal 6, init reinicia
++ *   'cameraserver', y al volver: 'HidlDeviceInfo3: Converted ICameraDevice instance to
++ *   nullptr' y reaperturas con 'Could not open camera session: No such file or directory
++ *   (-2)' durante los 25 reintentos del K-82.  El desmontaje del video en
++ *   camera.vendor.tegra.so (blob de 2015) acaba en un wait de syncpoint del kernel Tegra y
++ *   tarda mas de los 10 s de kMaxCycles * kCycleLengthMs.
++ *
++ * Abortar cameraserver es lo peor que puede pasar aqui: se llevan por delante los clientes
++ * de todas las camaras, y la reapertura falla en cascada.  Se alarga el plazo con
++ * 'persist.vendor.cameraservice.watchdog_extra_cycles' (ciclos extra; por defecto 350 = 35 s
++ * extra, 0 deja el comportamiento stock) y, al cruzar el plazo base, se avisa por log para no
++ * perder el detector de cuelgues reales.
++ */
++static size_t mochaCiclosExtra()
++{
++    static size_t extra;
++    static bool leido = false;
++
++    if (!leido) {
++        char valor[PROPERTY_VALUE_MAX];
++        property_get("persist.vendor.cameraservice.watchdog_extra_cycles", valor, "350");
++        const int n = atoi(valor);
++        extra = (n > 0) ? (size_t) n : 0;
++        leido = true;
++    }
++    return extra;
++}
++
+ bool CameraServiceWatchdog::threadLoop()
+ {
+     {
+@@ -41,6 +75,15 @@ bool CameraServiceWatchdog::threadLoop()
+             tidToCycleCounterMap[currentThreadId]++;
+ 
+             if (tidToCycleCounterMap[currentThreadId] >= mMaxCycles) {
++                const size_t techo = mMaxCycles + mochaCiclosExtra();
++                if (tidToCycleCounterMap[currentThreadId] < techo) {
++                    if (tidToCycleCounterMap[currentThreadId] == mMaxCycles) {
++                        ALOGE("CameraServiceWatchdog: el hilo %d lleva %d ms dentro de una llamada a la camara; en este aparato el HAL tarda eso de verdad, no se aborta aun (techo %d ms) (K-102) ✓",
++                              currentThreadId, (int) (mMaxCycles * mCycleLengthMs),
++                              (int) (techo * mCycleLengthMs));
++                    }
++                    continue;
++                }
+                 ALOGW("CameraServiceWatchdog triggering abort for pid: %d", getpid());
+                 // We use abort here so we can get a tombstone for better
+                 // debugging.
 diff --git a/services/camera/libcameraservice/common/Camera2ClientBase.cpp b/services/camera/libcameraservice/common/Camera2ClientBase.cpp
 index bf6be64ac9..b6b3828e7e 100644
 --- a/services/camera/libcameraservice/common/Camera2ClientBase.cpp
