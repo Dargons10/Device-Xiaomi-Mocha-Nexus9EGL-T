@@ -1338,6 +1338,27 @@ index e101dd32b0..ca122737d6 100644
                  ALOGW("CameraServiceWatchdog triggering abort for pid: %d", getpid());
                  // We use abort here so we can get a tombstone for better
                  // debugging.
+diff --git a/services/camera/libcameraservice/api1/client2/Parameters.cpp b/services/camera/libcameraservice/api1/client2/Parameters.cpp
+index 50f1a7a87a..5e50261b70 100644
+--- a/services/camera/libcameraservice/api1/client2/Parameters.cpp
++++ b/services/camera/libcameraservice/api1/client2/Parameters.cpp
+@@ -961,7 +961,15 @@ status_t Parameters::initialize(CameraDeviceBase *device) {
+     }
+ 
+     // Set up initial state for non-Camera.Parameters state variables
+-    videoFormat = HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED;
++    // MOCHA-A13: the recording stream must ask for a format the 2015 NVIDIA blob actually
++    // writes.  With IMPLEMENTATION_DEFINED and no hardware AVC encoder on this device, the
++    // recorder's input surface resolves to RGBA_8888 (measured: the HAL gets a
++    // 1920x1080 format 0x1 stream with software usage), and the blob leaves those buffers
++    // untouched - the encoder then encodes uninitialized memory, which is what produces a
++    // valid-looking but black MP4 (measured frame brightness 2.5 vs 34 for a photo of the
++    // same scene, and identical frames across different scenes).  YV12 (0x32315659) is a
++    // format the blob writes natively and the software c2 encoder accepts.
++    videoFormat = HAL_PIXEL_FORMAT_YV12;
+     videoDataSpace = HAL_DATASPACE_V0_BT709;
+     videoBufferMode = hardware::ICamera::VIDEO_BUFFER_MODE_DATA_CALLBACK_YUV;
+     playShutterSound = true;
 diff --git a/services/camera/libcameraservice/common/Camera2ClientBase.cpp b/services/camera/libcameraservice/common/Camera2ClientBase.cpp
 index bf6be64ac9..b6b3828e7e 100644
 --- a/services/camera/libcameraservice/common/Camera2ClientBase.cpp
