@@ -129,6 +129,18 @@ PRODUCT_PROPERTY_OVERRIDES += \
   pbc.gpu.cap=/dev/gpu_freq_max \
   pbc.gpu.cap.af=/sys/devices/platform/host1x/gk20a.0/devfreq/gk20a.0/available_frequencies
 
+# GNSS
+# This tablet has no GNSS hardware and the device manifest declares no IGnss interface.  Left
+# alone, GnssNative.initializeHal() runs the JNI HAL search (waitForVintfService plus
+# IGnss@2.1/@2.0/@1.1/@1.0::getService()), and the HIDL lookups retry with sleeps when the
+# instance is missing.  Measured on 02-12-2026: the chain burned ~2,2 s of system_server's main
+# thread during boot (init logged 'Could not find android.hardware.gnss@2.1 / @2.0 / @1.1 /
+# @1.0::IGnss/default' 2,1 s apart) and produced a watchdog ANR 'Blocked in handler on main
+# thread'.  frameworks/base (patched GnssNative) honours this property and reports GNSS as
+# unsupported, which is the truth for this hardware.
+PRODUCT_PROPERTY_OVERRIDES += \
+    ro.mocha.gnss=none
+
 # Radio
 PRODUCT_PROPERTY_OVERRIDES += \
     ro.radio.noril=yes

@@ -248,6 +248,52 @@ index 864ea43c8b01..03b78d66851d 100644
          mColorFadeFadesConfig = resources.getBoolean(
                  com.android.internal.R.bool.config_animateScreenLights);
  
+diff --git a/services/core/java/com/android/server/location/gnss/hal/GnssNative.java b/services/core/java/com/android/server/location/gnss/hal/GnssNative.java
+index 1fa56bc3e055..51fef7452bac 100644
+--- a/services/core/java/com/android/server/location/gnss/hal/GnssNative.java
++++ b/services/core/java/com/android/server/location/gnss/hal/GnssNative.java
+@@ -29,6 +29,7 @@ import android.location.GnssStatus;
+ import android.location.Location;
+ import android.os.Binder;
+ import android.os.SystemClock;
++import android.os.SystemProperties;
+ import android.util.Log;
+ 
+ import com.android.internal.annotations.GuardedBy;
+@@ -325,6 +326,24 @@ public class GnssNative {
+ 
+     private static synchronized void initializeHal() {
+         if (!sGnssHalInitialized) {
++            // MOCHA-A13 (02-12-2026): this tablet has no GNSS and the device manifest declares no
++            // IGnss interface at all.  classInitOnce() goes down to the JNI
++            // (services/core/jni/gnss/Gnss.cpp), which calls waitForVintfService<IGnss>() and then
++            // IGnss@2.1, @2.0, @1.1 and @1.0::getService(); the HIDL lookups retry with sleeps
++            // inside getRawServiceInternal when the instance is missing.  Measured during boot:
++            // hwservicemanager/init reported 'Could not find android.hardware.gnss@2.1 / @2.0 /
++            // @1.1 / @1.0::IGnss/default' at 07:18:00.166, 07:18:01.166, 07:18:01.285 and
++            // 07:18:02.288 - about 2,2 s burned on system_server's MAIN thread (the call comes from
++            // LocationManagerService.onSystemThirdPartyAppsCanStart -> isSupported()), which is what
++            // tripped the watchdog ANR "Blocked in handler on main thread"
++            // (/data/anr/anr_2026-12-02-07-18-01-048).  ro.mocha.gnss=none (set in
++            // device/xiaomi/mocha/system_prop.mk) skips the whole search; isSupported() then reports
++            // false, which is the real hardware situation.
++            if ("none".equals(SystemProperties.get("ro.mocha.gnss", ""))) {
++                Log.i(TAG, "no GNSS: skipping HAL lookup (ro.mocha.gnss=none)");
++                sGnssHalInitialized = true;
++                return;
++            }
+             if (sGnssHal == null) {
+                 sGnssHal = new GnssHal();
+             }
+@@ -339,7 +358,7 @@ public class GnssNative {
+      */
+     public static synchronized boolean isSupported() {
+         initializeHal();
+-        return sGnssHal.isSupported();
++        return sGnssHal != null && sGnssHal.isSupported();
+     }
+ 
+     /**
 diff --git a/services/core/java/com/android/server/power/Notifier.java b/services/core/java/com/android/server/power/Notifier.java
 index 44f2786ba4cf..4a4b7f3532e7 100644
 --- a/services/core/java/com/android/server/power/Notifier.java
