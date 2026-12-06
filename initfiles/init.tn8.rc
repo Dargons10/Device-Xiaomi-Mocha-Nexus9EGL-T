@@ -74,13 +74,22 @@ service vendor.init_renderer /vendor/bin/init.renderer.sh
 on boot
     #change vm memory parameter
     write /proc/sys/vm/lowmem_reserve_ratio "128 128"
+    # [mocha A13] el default del 3.10 deja min_free_kbytes en 3001 kB, o sea marcas de zona
+    # de 2,9 MB (min) y 13,7 MB (low) en la zona Normal.  Con tan poco colchon, los hilos que
+    # reservan memoria se van a reclaimed directo: medido en la tablet, 828 allocstall y
+    # 219 MB escaneados por pgscan_direct_normal+high, y 6,10 % de frames con salto en un
+    # deslizamiento de Ajustes.  Subirlo a 64 MB (lo habitual en Tegra de 2 GB) deja la reserva
+    # en ~114 MB libres y el reclaimed se lo queda kswapd: misma prueba, 1,22 % de frames con
+    # salto.  Ojo: el peldano mas bajo de lmkd (sys.lmk.minfree_levels) esta a 72 MB, por debajo
+    # del nuevo low (90 MB); habra que subirlo cuando se mida la presion con esto puesto.
+    write /proc/sys/vm/min_free_kbytes 65536
 
 service media /system/bin/mediaserver
     class main
     user media
     group audio camera inet bluetooth drmrpc mediadrm wakelock
     ioprio rt 4
-    writepid /dev/cpuset/foreground/tasks /dev/stune/foreground/tasks
+    writepid /dev/cpuset/foreground/tasks
 
 on post-fs
     write /sys/block/mmcblk0/queue/iostats 0
