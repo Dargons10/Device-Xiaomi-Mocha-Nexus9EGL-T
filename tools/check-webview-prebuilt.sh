@@ -1,50 +1,64 @@
 #!/bin/bash
-# Verifica que el prebuilt de WebView (arm) sigue siendo el que necesita mocha.
+# Verifica que la solución del navegador de mocha está entera:
+#   1. Blob del Chromium 132 en el repo device (prebuilt/webview132.apk).
+#   2. Parche de registro que redirige arm a ese blob (external/chromium-webview
+#      son proyectos git de LineageOS que repo sync repone; el parche es la
+#      forma versionada de sobrevivir al sync).
+#   3. El parche está aplicado en el árbol (os_pickup.mk con el redirect).
 #
-# mocha (Tegra K1 GK20A + driver EGL 334.00 ~2014, GLES 2.0) NO puede con el
-# Chromium 155 que trae el sync actual de external/chromium-webview: el hilo
-# Chrome_InProcGp / RenderThread muere con SIGTRAP (bkpt+udf = IMMEDIATE_CRASH
-# de Chromium) en el offset 0x310a2f0 de libwebviewchromium.so apenas se
-# composena la primera página con GL. Evidencia y análisis completos en
-# docs/webview-chromium155-crash.md.
-#
-# El prebuilt arm se sustituyó por el Chromium 132.0.6834.122 de la época A12
-# (validado: 5+ sesiones con interacción, 0 crashes). Un 'repo sync' de
-# external/chromium-webview PISA este fichero: este script lo detecta.
+# Contexto completo (por qué el 155 crashea y por qué el 132):
+#   docs/webview-chromium155-crash.md
 #
 # Uso:  bash device/xiaomi/mocha/tools/check-webview-prebuilt.sh
-# Sale 0 si el prebuilt es el correcto, 1 si fue pisado por un sync.
+# Sale 0 si todo está OK, 1 si algo falta.
 
 set -u
-TREE="$(cd "$(dirname "$0")/../../../.." 2>/dev/null && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+TREE="$(cd "$SCRIPT_DIR/../../../.." 2>/dev/null && pwd)"
 [ -n "$TREE" ] || { echo "no sé dónde está el árbol"; exit 2; }
 
-APK="$TREE/external/chromium-webview/prebuilt/arm/webview.apk"
 WANT_MD5="279f14cb0de9fe9538f58e070877bb39"
-WANT_SIZE=90236172
+BLOB="$TREE/device/xiaomi/mocha/prebuilt/webview132.apk"
+PATCH_DIR="$TREE/device/xiaomi/mocha/patches/external/chromium-webview/patches"
+PATCH="$PATCH_DIR/0001-arm-uses-mocha-validated-webview-132-prebuilt.patch"
+MK="$TREE/external/chromium-webview/patches/os_pickup.mk"
+FALLOS=0
 
-if [ ! -f "$APK" ]; then
-    echo "FALTA: $APK"
-    exit 1
+# 1) blob
+if [ ! -f "$BLOB" ]; then
+    echo "FALTA el blob: $BLOB"
+    FALLOS=1
+else
+    MD5="$(md5sum "$BLOB" | awk '{print $1}')"
+    if [ "$MD5" = "$WANT_MD5" ]; then
+        echo "OK blob: prebuilt/webview132.apk = Chromium 132.0.6834.122"
+    else
+        echo "FALLO blob: md5 $MD5 != $WANT_MD5 (no es el 132 validado)"
+        FALLOS=1
+    fi
 fi
 
-MD5="$(md5sum "$APK" | awk '{print $1}')"
-SIZE="$(stat -c %s "$APK" 2>/dev/null || wc -c < "$APK")"
-
-if [ "$MD5" = "$WANT_MD5" ]; then
-    echo "OK: prebuilt webview arm = Chromium 132.0.6834.122 (md5 $MD5)"
-    exit 0
+# 2) parche + BASE en el registro
+if [ ! -f "$PATCH" ] || [ ! -f "$PATCH_DIR/BASE" ]; then
+    echo "FALTA el parche/BASE del registro en patches/external/chromium-webview/patches/"
+    FALLOS=1
+else
+    echo "OK registro: parche 0001-arm-uses-mocha-validated-webview-132-prebuilt + BASE presentes"
 fi
 
-echo "AVISO: external/chromium-webview/prebuilt/arm/webview.apk YA NO es el 132!"
-echo "  md5 actual : $MD5"
-echo "  md5 esperado: $WANT_MD5 (Chromium 132.0.6834.122, $WANT_SIZE bytes)"
+# 3) parche aplicado en el árbol
+if [ ! -f "$MK" ]; then
+    echo "FALTA $MK (¿repo sync a medias?)"
+    FALLOS=1
+elif grep -q "webview132.apk" "$MK"; then
+    echo "OK árbol: os_pickup.mk tiene el redirect arm -> blob del repo device"
+else
+    echo "AVISO: el parche NO está aplicado en os_pickup.mk (repo sync lo repuso)."
+    echo "       Recupera con:  sh device/xiaomi/mocha/patches/install.sh"
+    FALLOS=1
+fi
+
+[ "$FALLOS" = "0" ] && { echo "TODO OK: navegador webview permanente."; exit 0; }
 echo
-echo "Un repo sync lo ha pisado con el Chromium 155, que hace crashear el"
-echo "navegador en esta GPU (ver docs/webview-chromium155-crash.md)."
-echo "Recupera el APK 132 desde el árbol A12:"
-echo "  <padre-de-lineage-20.0>/mocha-f2/out-spill-20261120/obj/APPS/webview_intermediates/package.apk"
-echo "cópialo a external/chromium-webview/prebuilt/arm/webview.apk y vuelve a"
-echo "ejecutar este script. (El respaldo /tmp/webview155_prebuilt_orig.apk es el"
-echo "155 original, solo de referencia.)"
+echo "Revisa docs/webview-chromium155-crash.md (sección Fix) para restaurar."
 exit 1

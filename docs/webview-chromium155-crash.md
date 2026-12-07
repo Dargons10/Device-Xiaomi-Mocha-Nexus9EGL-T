@@ -37,18 +37,26 @@ ofrecen mecanismo), y la lista de blocklist de GPU va compilada en el `.so`.
 
 ## Fix (verificado en dispositivo)
 
-Sustituir el prebuilt arm por el **Chromium 132.0.6834.122** de la época A12
-(`mocha-f2/out-spill-20261120/obj/APPS/webview_intermediates/package.apk`,
-build del árbol A12 del 18-nov-2026, md5 `279f14cb0de9fe9538f58e070877bb39`,
-90236172 bytes):
+**Mecanismo de permanencia (2026-12-07, tras comprobar que `repo sync` pisaba
+la sustitución directa)**: `external/chromium-webview` son 5 proyectos git
+independientes (`patches`, `prebuilt/arm`, `prebuilt/arm64`, `prebuilt/x86`,
+`prebuilt/x86_64`), así que ni el APK sustituido a mano ni una commit local
+sobreviven a un sync. La solución versionada es:
 
-```
-cp <apk-132> external/chromium-webview/prebuilt/arm/webview.apk
-```
+1. **Blob del APK en el repo device**: `device/xiaomi/mocha/prebuilt/webview132.apk`
+   = Chromium 132.0.6834.122 (época A12, md5 `279f14cb0de9fe9538f58e070877bb39`,
+   90236172 bytes; procedencia: `mocha-f2/out-spill-20261120/obj/APPS/webview_intermediates/package.apk`).
+2. **Parche de registro** `patches/external/chromium-webview/patches/0001-arm-uses-mocha-validated-webview-132-prebuilt.patch`
+   (BASE `3847f83c25fa`): en `os_pickup.mk`, para `my_src_arch == arm`, redirige
+   `LOCAL_SRC_FILES` al blob del repo device. Los prebuilts sync (155) quedan
+   intactos y limpios; `prebuilt/arm` ya no se usa en builds arm.
+3. El build re-firma el blob con `$(DEFAULT_SYSTEM_DEV_CERTIFICATE)` (normal:
+   el md5 del `out/` nunca coincide con el del fuente). Solo afecta a arm —
+   mocha es arm 32 bits; arm64/x86/x86_64 no se usan.
 
-El build lo re-firma con `$(DEFAULT_SYSTEM_DEV_CERTIFICATE)` (eso es normal: el
-md5 del `out/` nunca coincide con el del prebuilt fuente). Solo se sustituye
-`prebuilt/arm/` — mocha es arm 32 bits; arm64/x86/x86_64 no se usan.
+`install.sh` re-aplica el parche tras cada sync y la puerta `check.sh`
+(`registry_gate.mk`, prerequisito de `droid`) bloquea el build si el parche
+falta, así que la sustitución es imposible de perder sin que el build se queje.
 
 **Validación en mocha (2026-12-07 22:19-22:25)**: WebViewFactory carga
 `132.0.6834.122`; Jelly renderiza la página de prueba (fondo `#222222`, cajas
@@ -69,11 +77,16 @@ Descartado por el camino (por si alguien se tenta):
 
 ## Guardas
 
-- `tools/check-webview-prebuilt.sh`: comprueba el md5 del prebuilt arm; un
-  `repo sync` lo pisa y el script lo delata (sale 1).
-- El APK 155 original del prebuilt quedó respaldado en `/tmp/webview155_prebuilt_orig.apk`
-  (host) y el 155 construido en `out/target/product/mocha/system/product/app/webview/webview.apk`
-  (md5 `707f98401311700bbb277491d12f756c`) por si se quiere volver atrás.
+- `tools/check-webview-prebuilt.sh`: comprueba que el blob del repo device
+  (`prebuilt/webview132.apk`) sigue siendo el 132 y que el parche de registro
+  existe + está aplicado en `os_pickup.mk`.
+- La puerta del registro (`check.sh` vía `registry_gate.mk`) ya garantiza en
+  cada build que el parche está aplicado; el script es la comprobación
+  rápida fuera de build.
+- El APK 155 original quedó respaldado en `/tmp/webview155_prebuilt_orig.apk`
+  (host, efímero) y es el que tiene `prebuilt/arm` en git (commit `170e899`),
+  por si se quiere volver atrás: basta con quitar el parche del registro
+  (`uninstall.sh`) y el build vuelve al 155 sync.
 
 ## Pendiente (si algún día se quiere volver a Chromium nuevo)
 
