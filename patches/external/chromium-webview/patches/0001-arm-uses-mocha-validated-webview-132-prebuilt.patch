@@ -1,0 +1,23 @@
+diff --git a/os_pickup.mk b/os_pickup.mk
+index 26ca6b1..c9dd32c 100644
+--- a/os_pickup.mk
++++ b/os_pickup.mk
+@@ -33,6 +33,18 @@ LOCAL_MODULE_TARGET_ARCH := arm arm64 x86 x86_64
+ my_src_arch := $(call get-prebuilt-src-arch,$(LOCAL_MODULE_TARGET_ARCH))
+ LOCAL_SRC_FILES := prebuilt/$(my_src_arch)/webview.apk
+ 
++# mocha (Tegra K1 GK20A + driver EGL 334.00 ~2014, GLES 2.0): el Chromium 155
++# del prebuilt sync hace CHECK fatal (bkpt+udf / IMMEDIATE_CRASH en
++# libwebviewchromium.so+0x310a2f0) en cuanto una página se composena con GL:
++# Jelly muere con SIGTRAP 2-10 s después de cargar. El 132.0.6834.122 (época
++# A12) sí renderiza: validado en dispositivo 2026-12-07 (5+ sesiones con
++# interacción, 0 crashes). El blob vive en el repo device (versionado y
++# pusheado); esta desviación se re-aplica con install.sh tras cada repo sync.
++# Ver device/xiaomi/mocha/docs/webview-chromium155-crash.md
++ifeq ($(my_src_arch),arm)
++LOCAL_SRC_FILES := $(LOCAL_PATH)/../../../device/xiaomi/mocha/prebuilt/webview132.apk
++endif
++
+ LOCAL_PREBUILT_JNI_LIBS_arm := @lib/armeabi-v7a/libwebviewchromium.so
+ LOCAL_PREBUILT_JNI_LIBS_arm64 := @lib/arm64-v8a/libwebviewchromium.so
+ LOCAL_PREBUILT_JNI_LIBS_x86 := @lib/x86/libwebviewchromium.so
