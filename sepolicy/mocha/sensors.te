@@ -1,0 +1,27 @@
+# Ronda F10 (enforcing) — HAL de sensores NVIDIA (lsm6db0 vía iio).
+# AVCs medidos el 2026-12-07 sobre kernel #45.
+#
+# El HAL lee la topología iio por sysfs, activa canales escribiendo
+# enable/sampling_frequency, y publica los datos en FIFOs que CREA ÉL MISMO
+# en /data/sns_lsm6db0_pipes (etiqueta heredada system_data_root_file de /data;
+# no se etiqueta por file_contexts porque la creación es en runtime y la
+# etiqueta vendría heredada de todos modos).
+# Además el propio HAL ejecuta sh/toybox (medido: execute_no_trans sobre
+# /system/bin/sh y /system/bin/toybox) — comportamiento del blob, se conserva.
+
+allow hal_sensors_default iio_device:chr_file rw_file_perms;
+
+# sysfs iio: lectura de topología + escritura de enable/sampling_frequency.
+# El sysfs de los dispositivos iio vive bajo /sys/devices/platform/tegra12-i2c.0
+# (sin etiqueta propia; etiquetar ese subárbol obligaría a repartir permisos
+# con el backlight y los tfa9890 que viven en el mismo bus i2c-0).
+allow hal_sensors_default sysfs:dir r_dir_perms;
+allow hal_sensors_default sysfs:file rw_file_perms;
+
+# FIFOs y directorio de trabajo bajo /data (creados en runtime por el HAL)
+allow hal_sensors_default system_data_root_file:dir { add_name create open read remove_name rmdir write search };
+allow hal_sensors_default system_data_root_file:fifo_file { create getattr open read write unlink };
+
+# el blob ejecuta shell/toybox en su propio contexto
+allow hal_sensors_default shell_exec:file { execute execute_no_trans getattr open read };
+allow hal_sensors_default toolbox_exec:file { execute execute_no_trans getattr open read };

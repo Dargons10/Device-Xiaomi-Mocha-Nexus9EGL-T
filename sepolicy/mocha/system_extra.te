@@ -1,0 +1,36 @@
+# Ronda F10 (enforcing) — dominios de sistema medidos el 2026-12-07 sobre
+# kernel #45. Todo esto hoy solo funciona porque la política es permissive.
+
+# toolbox: los scripts legacy que init lanza (mount/mke2fs/setprop sobre
+# nodos ram y props de bluetooth) corren en contexto toolbox
+allow toolbox self:capability { chown dac_override fowner fsetid };
+allow toolbox ram_device:blk_file rw_file_perms;
+allow toolbox mnt_user_file:dir { add_name create write search };
+allow toolbox serialno_prop:file r_file_perms;
+allow toolbox system_data_root_file:file { getattr setattr };
+allow toolbox { bluetooth_prop exported_bluetooth_prop }:property_service set;
+allow toolbox init:fifo_file { getattr read write };
+allow toolbox init:unix_stream_socket connectto;
+allow toolbox property_socket:sock_file write;
+
+# logpersist: escribe el log de la última kernel en /cache
+allow logpersist self:capability dac_override;
+allow logpersist cache_file:dir { add_name open read write search };
+allow logpersist cache_file:file { append create getattr ioctl open read write };
+
+# fsck: comprueba las particiones del bloque (etiquetas genéricas del arranque)
+allow fsck block_device:blk_file { getattr open read write ioctl };
+
+# installd: rename de sockets de sistema
+allow installd system_data_file:sock_file rename;
+
+# vendor_init: limpieza de /cache, params del kernel, props de vold
+allow vendor_init cache_file:dir { remove_name write search };
+allow vendor_init cache_file:file unlink;
+allow vendor_init debugfs:file write;
+allow vendor_init proc:file write;
+allow vendor_init kernel:system module_request;
+allow vendor_init { default_prop vold_prop }:property_service set;
+
+# system_server: prop de build del boot image (verificación de GSI/OTA)
+allow system_server build_bootimage_prop:file r_file_perms;

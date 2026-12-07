@@ -27,3 +27,10 @@
 # sepolicy/mocha -> ver el aviso de cabecera de sepolicy/mocha/file_contexts y
 # BoardConfig.mk:224-256.
 type nv_camera_data_file, file_type, data_file_type;
+
+# Ronda F10 (graphics/enforcing): tipos que faltaban. gpu_device y
+# serial_device ya existen en A13 public (device.te:25/:40); tegradc_device
+# solo vivía en el common/vendor NO compilado, así que se declara aquí.
+# gpu_freq_device: perilla /dev/gpu_freq_max (gvoting/gpu freq, la abre init).
+type tegradc_device, dev_type;
+type gpu_freq_device, dev_type;

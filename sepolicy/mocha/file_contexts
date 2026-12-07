@@ -91,17 +91,38 @@
 #
 /data/nvcam(/.*)?                 u:object_r:nv_camera_data_file:s0
 
-# OJO: NO se etiquetan aquí /dev/nvmap, /dev/nvhost-*gpu, /dev/tegra_dc_*,
-# /dev/nvhost-tsec, /dev/tegra_cec, /dev/tegra_cpc, /dev/ozwpan, /dev/quadd*
-# ni /dev/socket/{nvphsd,charon*} aunque estén en common/vendor/file_contexts:
-#   * gpu_device/tsec_device/tegradc_device/cpc_device/tegracec_device/
-#     ozmo_device/quadd_device/nvphsd_socket/charon_socket NO están todos
-#     definidos en un directorio consumido (los privativos viven en
-#     common/vendor/file.te, que no entra en el merge) -> usarlos aquí rompe
-#     checkpolicy con "unknown type".
-#   * Los nodos gráficos hoy funcionan etiquetados como `device`; cambiarles la
-#     etiqueta sin tener a la vez los `allow` correspondientes (hal_camera,
-#     surfaceflinger, zygote/app, mediacodec) regresaría los gráficos.
-#     Queda para la ronda dedicada de graphics sepolicy + F10 (enforcing).
+# OJO: NO se etiquetan aquí /dev/nvhost-tsec, /dev/tegra_cec, /dev/tegra_cpc,
+# /dev/ozwpan, /dev/quadd* ni /dev/socket/{nvphsd,charon*} aunque estén en
+# common/vendor/file_contexts: sus tipos (tsec_device/tegracec_device/
+# cpc_device/...) NO están definidos en un directorio consumido -> usarlos
+# aquí rompería checkpolicy con "unknown type".
+#
+# --- RONDA F10 (graphics sepolicy + enforcing), 2026-12-07 ---
+# La ronda que este aviso dejaba pendiente. gpu_device y serial_device SÍ
+# existen en A13 public (system/sepolicy/public/device.te:25/:40) -- el aviso
+# viejo que decía lo contrario era de la era A12. tegradc_device se declara
+# ahora en file.te (consumido). Los `allow` correspondientes viven en
+# graphics.te/init_extra.te/misc_hal.te/system_extra.te (SF, composer,
+# allocator, bootanim, apps, mediacodec, init). Medidos en kernel #45:
+#   /dev/nvmap, /dev/nvhost-{ctrl,gpu,as-gpu} sin etiquetar (u:object_r:device)
+#   los abren surfaceflinger/composer/allocator/bootanim/apps/mediacodec.
+#   /dev/tegra_dc_0 y /dev/tegra_dc_ctrl: los abre el composer.
+#   /dev/ttyTHS2: la UART del BT (init la abre; hal_bluetooth la usa).
+#   /dev/gpu_freq_max: la abre init.
+# Los anclajes $ son para que /dev/nvhost-ctrl no capture /dev/nvhost-ctrl-vic
+# (que debe seguir siendo video_device, entrada de arriba).
+/dev/nvmap$					u:object_r:gpu_device:s0
+/dev/nvhost-ctrl$					u:object_r:gpu_device:s0
+/dev/nvhost-ctrl-gpu$					u:object_r:gpu_device:s0
+/dev/nvhost-gpu$					u:object_r:gpu_device:s0
+# trazas de throughput de Tegra (las abre el RenderThread de HWUI en las apps)
+/dev/tegra-throughput$				u:object_r:gpu_device:s0
+/dev/nvhost-as-gpu$					u:object_r:gpu_device:s0
+/dev/nvhost-dbg-gpu$					u:object_r:gpu_device:s0
+/dev/nvhost-prof-gpu$					u:object_r:gpu_device:s0
+/dev/nvhost-tsg-gpu$					u:object_r:gpu_device:s0
+/dev/tegra_dc_([0-9]+|ctrl)$			u:object_r:tegradc_device:s0
+/dev/ttyTHS[0-9]*$					u:object_r:serial_device:s0
+/dev/gpu_freq_max$					u:object_r:gpu_freq_device:s0
 
 

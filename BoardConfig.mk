@@ -284,6 +284,11 @@ SELINUX_IGNORE_NEVERALLOWS := true
 # veces = variante plana + '\..*', igual que en nuestro fichero); '/gl' sale en el .bin
 # gracias al canal LOCAL_FILE_CONTEXTS. La etiqueta de /data NO depende del .bin (que es
 # lo que usa e2fsdroid al empaquetar): la aplica init en runtime.
+# 2026-12-07: ronda F10 (graphics sepolicy + enforcing): se anaden
+# graphics.te, sensors.te, init_extra.te, misc_hal.te y system_extra.te a
+# sepolicy/mocha. Este comentario toca el BoardConfig a proposito para que
+# kati re-parse y el $(wildcard) del directorio liste los ficheros nuevos
+# (trampa documentada arriba).
 BOARD_VENDOR_SEPOLICY_DIRS += \
     device/xiaomi/mocha/sepolicy/mocha \
     device/xiaomi/mocha/sepolicy/lineage-common \

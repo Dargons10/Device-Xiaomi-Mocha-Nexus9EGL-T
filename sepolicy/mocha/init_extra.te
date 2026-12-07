@@ -1,0 +1,32 @@
+# Ronda F10 (enforcing) — init medido el 2026-12-07 sobre kernel #45.
+# (init YA tiene reglas en init.te; esto complementa con lo que el arranque
+# real pidió y hoy solo funciona porque la política es permissive.)
+
+# init ejecuta en su propio contexto los servicios legacy que no tienen
+# transición de dominio (son scripts/servicios pequeños del vendor):
+#   brcm-uim-sysfs, init.renderer.sh, bt_loader.sh, dnsmasq, settings, service...
+# Los binarios nativos grandes (keymaster, drm.clearkey, vibrator, light,
+# memtrack) también caen aquí: hoy CORREN en contexto de init (permissive);
+# estas reglas conservan ese comportamiento exacto al pasar a enforcing.
+allow init { vendor_file system_file dnsmasq_exec shell_exec }:file { execute execute_no_trans getattr open read };
+
+# nodos de dispositivo que toca init: perilla de freq de GPU y consola serie BT
+allow init gpu_freq_device:chr_file rw_file_perms;
+allow init serial_device:chr_file rw_file_perms;
+
+# sysfs: brillo del backlight (0-002c), discard de mmc, bcm_ldisc install/state
+allow init sysfs:file { open setattr write };
+
+# misc medido
+allow init ram_device:blk_file write;
+allow init pstorefs:dir mounton;
+allow init proc:file setattr;
+allow init dhcp_data_file:file append;
+allow init self:netlink_route_socket { bind create getattr };
+
+# binder con los servicios de plataforma (medido: init llama a
+# servicemanager/hwservicemanager/system_server/surfaceflinger, y estos y
+# gatekeeperd/keystore/servicemanager llaman a init)
+allow init { servicemanager hwservicemanager }:binder { call transfer };
+allow init { system_server surfaceflinger }:binder call;
+allow { gatekeeperd keystore servicemanager surfaceflinger system_server } init:binder { call transfer };
