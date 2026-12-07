@@ -510,7 +510,7 @@ index 30eb4514ebf..b6b306b204e 100644
  	}
  	writel(bit_mask(id), dev->sync_aperture +
 diff --git a/drivers/video/tegra/host/nvhost_cdma.c b/drivers/video/tegra/host/nvhost_cdma.c
-index c318ed0a0eb..1e321a2e3d7 100644
+index c318ed0a0eb..88765e0a871 100644
 --- a/drivers/video/tegra/host/nvhost_cdma.c
 +++ b/drivers/video/tegra/host/nvhost_cdma.c
 @@ -31,6 +31,12 @@
@@ -534,7 +534,7 @@ index c318ed0a0eb..1e321a2e3d7 100644
  	int nb_pts = nvhost_syncpt_nb_pts(syncpt);
  	DECLARE_BITMAP(syncpt_used, nb_pts);
  
-@@ -316,6 +323,29 @@ out:
+@@ -316,6 +323,30 @@ out:
  	 * properly for this buffer and resources are freed.
  	 */
  
@@ -546,8 +546,9 @@ index c318ed0a0eb..1e321a2e3d7 100644
 +		struct nvhost_job *j;
 +		int total = 0;
 +		list_for_each_entry(j, &cdma->sync_queue, list) {
-+			if (j->timeout == 0) continue;
 +			int i;
++
++			if (j->timeout == 0) continue;
 +			for (i = 0; i < j->num_syncpts; ++i) {
 +				nvhost_cdma_finalize_job_incrs(syncpt, j->sp + i);
 +				if (j->sp[i].waitbase != NVSYNCPT_INVALID)
@@ -557,14 +558,14 @@ index c318ed0a0eb..1e321a2e3d7 100644
 +			total++;
 +		}
 +		if (total)
-+			dev_info(&dev->dev, "mocha K-81 FIX: rescate agresivo %d job(s) en %s.%d: fences liberados \u2713\n",
++			dev_info(&dev->dev, "mocha K-81 FIX: rescate agresivo %d job(s) en %s.%d: fences liberados\n",
 +				total, dev->name, dev->id);
 +	}
 +
  	dev_dbg(&dev->dev,
  		"%s: perform CPU incr on pending same ctx buffers\n",
  		__func__);
-@@ -329,8 +359,10 @@ out:
+@@ -329,8 +360,10 @@ out:
  		int i;
  
  		/* different context, gets us out of this loop */
@@ -576,7 +577,7 @@ index c318ed0a0eb..1e321a2e3d7 100644
  
  		nvhost_job_dump(&dev->dev, job);
  
-@@ -355,6 +387,57 @@ out:
+@@ -355,6 +388,57 @@ out:
  		if (job->clientid == cdma->timeout.clientid)
  			job->timeout = min(job->timeout, 500);
  
@@ -634,7 +635,7 @@ index c318ed0a0eb..1e321a2e3d7 100644
  	dev_dbg(&dev->dev,
  		"%s: finished sync_queue modification\n", __func__);
  
-@@ -526,6 +609,117 @@ void nvhost_cdma_update(struct nvhost_cdma *cdma)
+@@ -526,6 +610,117 @@ void nvhost_cdma_update(struct nvhost_cdma *cdma)
  	mutex_unlock(&cdma->lock);
  }
  
@@ -1328,3 +1329,397 @@ index 09260373b34..7da0cff347e 100644
  void si_meminfo(struct sysinfo *val)
  {
  	val->totalram = totalram_pages;
+diff --git a/sound/soc/codecs/rt5671.c b/sound/soc/codecs/rt5671.c
+index d3af2389428..e1cf7ca2ebc 100755
+--- a/sound/soc/codecs/rt5671.c
++++ b/sound/soc/codecs/rt5671.c
+@@ -1151,6 +1151,20 @@ static int check_dac_monor_asrc_source(struct snd_soc_dapm_widget *source,
+ 	return is_using_asrc(codec, RT5671_ASRC_2, 4);
+ }
+ 
++/*
++ * Speaker filter power path (ported from the SmokeR rt5671 driver).
++ * The mono DAC filters feed DAC L2/R2, the internal speaker path. They are
++ * otherwise only powered through the ASRC, which does not track at <=48 kHz,
++ * leaving the speaker DAC unpowered and the amp silent. Power them from I2S1
++ * while I2S1 is master.
++ */
++static int is_i2s1_master(struct snd_soc_dapm_widget *source,
++			  struct snd_soc_dapm_widget *sink)
++{
++	return (snd_soc_read(source->codec, RT5671_I2S1_SDP) &
++		RT5671_I2S_MS_MASK) == RT5671_I2S_MS_M;
++}
++
+ /* Digital Mixer */
+ static const struct snd_kcontrol_new rt5671_sto1_adc_l_mix[] = {
+ 	SOC_DAPM_SINGLE("ADC1 Switch", RT5671_STO1_ADC_MIXER,
+@@ -2915,6 +2929,17 @@ static const struct snd_soc_dapm_route rt5671_dapm_routes[] = {
+ 	{ "dac mono right filter", NULL, "DAC MONO R ASRC", check_dac_monor_asrc_source },
+ 	{ "dac stereo1 filter", NULL, "DAC STO ASRC", check_dac_sto_asrc_source },
+ 
++	/* Filter power from I2S1 while I2S1 is master (SmokeR). Without these
++	 * the mono DAC filters are only powered via the ASRC (off at <=48 kHz),
++	 * so DAC L2/R2 (speaker) never get power. */
++	{ "dac stereo1 filter", NULL, "I2S1", is_i2s1_master },
++	{ "dac mono left filter", NULL, "I2S1", is_i2s1_master },
++	{ "dac mono right filter", NULL, "I2S1", is_i2s1_master },
++	{ "adc stereo1 filter", NULL, "I2S1", is_i2s1_master },
++	{ "adc stereo2 filter", NULL, "I2S1", is_i2s1_master },
++	{ "adc mono left filter", NULL, "I2S1", is_i2s1_master },
++	{ "adc mono right filter", NULL, "I2S1", is_i2s1_master },
++
+ 	{"I2S1", NULL, "I2S1 ASRC"},
+ 	{"I2S2", NULL, "I2S2 ASRC"},
+ 	{"I2S3", NULL, "I2S3 ASRC"},
+@@ -3598,6 +3623,58 @@ static int rt5671_set_dai_fmt(struct snd_soc_dai *dai, unsigned int fmt)
+ 	return 0;
+ }
+ 
++/*
++ * Configure the I2S2 interface as I2S master (16 bit) at the current
++ * HIFI rate for the internal speaker loopback used when an external
++ * amplifier (TFA9890) is fed from the codec:
++ *   I2S1 RX -> mono DAC -> mono ADC -> IF2 ADC -> AIF2TX -> I2S2 -> amp
++ * The machine driver calls this when the internal speaker DAPM path
++ * becomes active: the codec-to-codec SPK dai links never run a PCM
++ * stream, so I2S2 would otherwise never be configured through
++ * hw_params and the amplifier would never receive a clock.
++ */
++int rt5671_spk_loop_config(struct snd_soc_codec *codec, int enable)
++{
++	struct rt5671_priv *rt5671 = snd_soc_codec_get_drvdata(codec);
++	unsigned int val_clk, mask_clk;
++	int rate, pre_div, bclk_ms;
++
++	if (!enable)
++		return 0;
++
++	if (rt5671->sysclk <= 0)
++		return -EINVAL;
++
++	rate = rt5671->lrck[RT5671_AIF1] ? : 48000;
++	pre_div = get_clk_info(rt5671->sysclk, rate);
++	if (pre_div < 0) {
++		dev_err(codec->dev, "spk loop: unsupported clock setting\n");
++		return -EINVAL;
++	}
++
++	bclk_ms = rt5671->pdata.bclk_32fs[RT5671_AIF2] ? 0 : 1;
++	rt5671->lrck[RT5671_AIF2] = rate;
++	rt5671->bclk[RT5671_AIF2] = rate * (32 << bclk_ms);
++
++	dev_info(codec->dev,
++		"spk loop: I2S2 master rate=%d sysclk=%d pre_div=%d bclk=%d\n",
++		rate, rt5671->sysclk, pre_div, rt5671->bclk[RT5671_AIF2]);
++
++	/* I2S format, 16 bit word length, master, no inversion */
++	rt5671->master[RT5671_AIF2] = 1;
++	snd_soc_update_bits(codec, RT5671_I2S2_SDP,
++		RT5671_I2S_DL_MASK | RT5671_I2S_MS_MASK |
++		RT5671_I2S_BP_MASK | RT5671_I2S_DF_MASK, 0);
++
++	mask_clk = RT5671_I2S_BCLK_MS2_MASK | RT5671_I2S_PD2_MASK;
++	val_clk = bclk_ms << RT5671_I2S_BCLK_MS2_SFT |
++		pre_div << RT5671_I2S_PD2_SFT;
++	snd_soc_update_bits(codec, RT5671_ADDA_CLK1, mask_clk, val_clk);
++
++	return 0;
++}
++EXPORT_SYMBOL(rt5671_spk_loop_config);
++
+ static int rt5671_set_dai_sysclk(struct snd_soc_dai *dai,
+ 		int clk_id, unsigned int freq, int dir)
+ {
+@@ -4452,7 +4529,7 @@ MODULE_DEVICE_TABLE(i2c, rt5671_i2c_id);
+ 
+ static int rt5671_parse_dt(struct rt5671_priv *rt5671, struct device_node *np)
+ {
+-	u32 val32[4];
++	u32 val32[4] = { 0 };
+ 
+ 	of_property_read_u32(np, "realtek,jd_mode", &rt5671->pdata.jd_mode);
+ 
+diff --git a/sound/soc/codecs/rt5671.h b/sound/soc/codecs/rt5671.h
+index 36e76cd6253..6106ba75edb 100644
+--- a/sound/soc/codecs/rt5671.h
++++ b/sound/soc/codecs/rt5671.h
+@@ -2088,4 +2088,6 @@ struct rt5671_priv {
+ int rt5671_conn_mux_path(struct snd_soc_codec *codec,
+ 		char *widget_name, char *path_name);
+ 
++int rt5671_spk_loop_config(struct snd_soc_codec *codec, int enable);
++
+ #endif /* __RT5671_H__ */
+diff --git a/sound/soc/codecs/tfa98xx.c b/sound/soc/codecs/tfa98xx.c
+index 1cd21f2aa3f..f321795d67a 100644
+--- a/sound/soc/codecs/tfa98xx.c
++++ b/sound/soc/codecs/tfa98xx.c
+@@ -92,6 +92,7 @@ struct tfa98xx_priv {
+ 	unsigned int fmt;
+ 	bool dsp_crash;
+ 	bool recalib;
++	unsigned int retry_delay_ms;
+ };
+ 
+ static int tfa98xx_bulk_read(struct snd_soc_codec *codec,
+@@ -604,9 +605,16 @@ static void tfa98xx_download(struct work_struct *work)
+ 
+ 	mutex_lock(&tfa98xx->fw_lock);
+ 
+-	/* wait the clock stable */
+-	if (codec->dapm.bias_level == SND_SOC_BIAS_OFF)
+-		goto unlock; /* impossible to get the clock */
++	/*
++	 * This codec has no DAPM widgets, so with idle_bias_off=1 its bias_level
++	 * stays SND_SOC_BIAS_OFF forever and gating the download on it skipped the
++	 * firmware download forever (the amp never booted -> dead speaker even
++	 * though AudioFlinger was writing frames).  What the download actually
++	 * needs is the chip out of powerdown so I2C answers, so power it up here.
++	 */
++	ret = tfa98xx_power(codec, true);
++	if (ret < 0)
++		goto unlock;
+ 
+ 	ret = tfa98xx_wait_clock(codec);
+ 	if (ret < 0)
+@@ -723,10 +731,20 @@ unmute:
+ unlock:
+ 	mutex_unlock(&tfa98xx->fw_lock);
+ 
+-	/* retry in a late time if fail */
++	/*
++	 * Retry with exponential backoff (100 ms doubling up to 10 s) while the
++	 * I2S clock is missing: the speaker path (rt5671-aif2) only carries a
++	 * clock once something actually plays, and a fixed 10 ms retry produced
++	 * ~7000 log lines during a quiet boot before the first playback.
++	 */
+ 	if (ret < 0) {
++		if (tfa98xx->retry_delay_ms < 10000)
++			tfa98xx->retry_delay_ms <<= 1;
+ 		queue_delayed_work(tfa98xx->workqueue,
+-			&tfa98xx->download_work, msecs_to_jiffies(10));
++			&tfa98xx->download_work,
++			msecs_to_jiffies(tfa98xx->retry_delay_ms));
++	} else {
++		tfa98xx->retry_delay_ms = 100;
+ 	}
+ }
+ 
+@@ -858,15 +876,34 @@ static int tfa98xx_firmware_put(struct tfa98xx_priv *tfa98xx, unsigned long id,
+ static void tfa98xx_container_loaded(const struct firmware *cont, void *context)
+ {
+        struct tfa98xx_priv *tfa98xx = context;
++       struct i2c_client *client;
++       unsigned int addr;
++       char name[64];
++
+        release_firmware(cont);
+        printk("tfa98xx_container_loaded\n");
+ 
++       /*
++        * The TFA9890 at 0x34 drives the left speaker and the one at
++        * 0x37 drives the right one.  Load the matching per-channel
++        * speaker/preset/EQ profiles instead of the left ones on both
++        * amplifiers (the vendor blobs for both channels are shipped).
++        */
++       client = to_i2c_client(tfa98xx->codec->dev);
++       addr = client ? client->addr : 0;
++
+        tfa98xx_firmware_put(tfa98xx, TFA98XX_FW_BOOT, "tfa9890_boot.patch");
+        tfa98xx_firmware_put(tfa98xx, TFA98XX_FW_ROM, "tfa9890_rom.patch" );
+-       tfa98xx_firmware_put(tfa98xx, TFA98XX_FW_SPEAKER, "tfa9890_left.speaker" );
++       snprintf(name, sizeof(name), "tfa9890_%s.speaker",
++		addr == 0x37 ? "right" : "left");
++       tfa98xx_firmware_put(tfa98xx, TFA98XX_FW_SPEAKER, name);
+        tfa98xx_firmware_put(tfa98xx, TFA98XX_FW_CONFIG, "tfa9890.config" );
+-       tfa98xx_firmware_put(tfa98xx, TFA98XX_FW_PRESET, "tfa9890_left_music.preset" );
+-       tfa98xx_firmware_put(tfa98xx, TFA98XX_FW_EQUALIZER, "tfa9890_left_music.eq" );
++       snprintf(name, sizeof(name), "tfa9890_%s_music.preset",
++		addr == 0x37 ? "right" : "left");
++       tfa98xx_firmware_put(tfa98xx, TFA98XX_FW_PRESET, name);
++       snprintf(name, sizeof(name), "tfa9890_%s_music.eq",
++		addr == 0x37 ? "right" : "left");
++       tfa98xx_firmware_put(tfa98xx, TFA98XX_FW_EQUALIZER, name);
+ 
+ }
+ 
+@@ -903,6 +940,7 @@ static int tfa98xx_probe(struct snd_soc_codec *codec)
+ 
+ 	INIT_DELAYED_WORK(&tfa98xx->monitor_work, tfa98xx_monitor);
+ 	INIT_DELAYED_WORK(&tfa98xx->download_work, tfa98xx_download);
++	tfa98xx->retry_delay_ms = 100;
+ 
+ 	codec->bulk_write_raw = tfa98xx_bulk_write;
+ 	snd_soc_codec_set_drvdata(codec, tfa98xx);
+diff --git a/sound/soc/tegra/tegra_rt5671.c b/sound/soc/tegra/tegra_rt5671.c
+index 4fd7e54cff6..2dc4b86a503 100644
+--- a/sound/soc/tegra/tegra_rt5671.c
++++ b/sound/soc/tegra/tegra_rt5671.c
+@@ -80,6 +80,9 @@ struct tegra_rt5671 {
+ 	struct regulator *mic_reg;
+ 	struct regulator *dmic_reg;
+ 	struct snd_soc_card *pcard;
++	struct delayed_work spk_work;
++	int spk_path_active;
++	unsigned int spk_retry;
+ };
+ 
+ static int tegra_rt5671_set_clock(struct snd_soc_pcm_runtime *rtd,
+@@ -267,6 +270,75 @@ static struct snd_soc_ops tegra_rt5671_ops = {
+ 	.shutdown = tegra_rt5671_shutdown,
+ };
+ 
++static int tegra_rt5671_spk_hw_params(struct snd_pcm_substream *substream,
++	struct snd_pcm_hw_params *params)
++{
++	struct snd_soc_pcm_runtime *rtd = substream->private_data;
++
++	/*
++	 * The rt5671 I2S2 must be master to feed the TFA9890 amplifiers.
++	 * The SPK links carry CBS_CFS because tfa98xx_set_format() only
++	 * accepts that value (the TFA is always the I2S slave), but
++	 * rt5671_set_dai_fmt() would then also configure the rt5671 as
++	 * slave and no master would drive the bus.  Re-point the cpu dai
++	 * at master here: machine hw_params runs before the dai hw_params
++	 * (soc_pcm_hw_params).
++	 */
++	return snd_soc_dai_set_fmt(rtd->cpu_dai,
++		SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
++		SND_SOC_DAIFMT_CBM_CFM);
++}
++
++static struct snd_soc_ops tegra_rt5671_spk_ops = {
++	.hw_params = tegra_rt5671_spk_hw_params,
++};
++
++static void tegra_rt5671_spk_work(struct work_struct *work)
++{
++	struct tegra_rt5671 *machine =
++		container_of(work, struct tegra_rt5671, spk_work.work);
++	struct snd_soc_card *card = machine->pcard;
++	struct snd_soc_codec *rt5671_codec;
++	struct snd_soc_pcm_runtime *rtd;
++	int i;
++
++	rt5671_codec = card->rtd[DAI_LINK_HIFI].codec;
++	if (rt5671_codec) {
++		int rc = rt5671_spk_loop_config(rt5671_codec, 1);
++
++		dev_info(card->dev,
++			"spk path: I2S2 loopback config rc=%d\n", rc);
++
++		/*
++		 * sysclk is only programmed by the HIFI hw_params, so the
++		 * first speaker activation after boot can race the codec
++		 * clock setup and get -EINVAL.  Retry a few times while the
++		 * path is still active instead of leaving the loopback
++		 * unconfigured until the next stream.
++		 */
++		if (rc == -EINVAL && machine->spk_path_active &&
++			    machine->spk_retry < 10) {
++			machine->spk_retry++;
++			schedule_delayed_work(&machine->spk_work,
++					      msecs_to_jiffies(300));
++			return;
++		}
++	} else {
++		dev_err(card->dev, "spk path: HIFI codec not bound\n");
++	}
++
++	for (i = DAI_LINK_LEFT_SPK; i <= DAI_LINK_RIGHT_SPK; i++) {
++		rtd = &card->rtd[i];
++		if (rtd->codec_dai && rtd->codec_dai->driver->ops->digital_mute) {
++			int rc = rtd->codec_dai->driver->ops->digital_mute(
++				rtd->codec_dai, 0);
++
++			dev_info(card->dev, "spk path: wake %s rc=%d\n",
++				rtd->codec_dai->name, rc);
++		}
++	}
++}
++
+ static int tegra_rt5671_event_int_spk(struct snd_soc_dapm_widget *w,
+ 					struct snd_kcontrol *k, int event)
+ {
+@@ -283,12 +355,52 @@ static int tegra_rt5671_event_int_spk(struct snd_soc_dapm_widget *w,
+ 			regulator_disable(machine->spk_reg);
+ 	}
+ 
+-	if (!(machine->gpio_requested & GPIO_SPKR_EN))
+-		return 0;
+-
+-	gpio_set_value_cansleep(pdata->gpio_spkr_en,
++	if (machine->gpio_requested & GPIO_SPKR_EN)
++		gpio_set_value_cansleep(pdata->gpio_spkr_en,
+ 				!!SND_SOC_DAPM_EVENT_ON(event));
+ 
++	/*
++	 * The TFA9890 amplifiers are fed digitally from the rt5671 I2S2
++	 * TX through an internal loopback of the HIFI stream received on
++	 * I2S1 (I2S1 RX -> mono DAC -> mono ADC -> IF2 ADC -> AIF2TX ->
++	 * I2S2 -> TFA9890).  The codec-to-codec SPK dai links never run
++	 * a PCM stream, so neither the I2S2 master configuration nor the
++	 * amplifier wake-up would ever happen through the normal stream
++	 * path.  Drive both from the internal speaker DAPM widgets: the
++	 * audio policy XML turns "Int Left/Right Spk Switch" on when a
++	 * speaker stream starts and off when it stops.
++	 */
++	if (SND_SOC_DAPM_EVENT_ON(event)) {
++		if (!machine->spk_path_active) {
++			machine->spk_path_active = 1;
++			machine->spk_retry = 0;
++			dev_info(card->dev, "spk path: ON (%s)\n", w->name);
++			/*
++			 * Defer: the HIFI hw_params (sysclk/lrck) may not
++			 * have run yet when the XML applies the switch.
++			 */
++			schedule_delayed_work(&machine->spk_work,
++					      msecs_to_jiffies(150));
++		}
++	} else {
++		struct snd_soc_pcm_runtime *rtd;
++		int i;
++
++		if (machine->spk_path_active) {
++			machine->spk_path_active = 0;
++			dev_info(card->dev, "spk path: OFF (%s)\n", w->name);
++			cancel_delayed_work_sync(&machine->spk_work);
++
++			for (i = DAI_LINK_LEFT_SPK; i <= DAI_LINK_RIGHT_SPK; i++) {
++				rtd = &card->rtd[i];
++				if (rtd->codec_dai &&
++				    rtd->codec_dai->driver->ops->digital_mute)
++					rtd->codec_dai->driver->ops->digital_mute(
++						rtd->codec_dai, 1);
++			}
++		}
++	}
++
+ 	return 0;
+ }
+ 
+@@ -490,6 +602,7 @@ static struct snd_soc_dai_link tegra_rt5671_dai[NUM_DAI_LINKS] = {
+ 		.dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
+ 				SND_SOC_DAIFMT_CBS_CFS,
+ 		.params = &tegra_rt5671_spk_params,
++		.ops = &tegra_rt5671_spk_ops,
+ 		.ignore_pmdown_time = 1,
+ 	},
+ 	[DAI_LINK_RIGHT_SPK] = {
+@@ -501,6 +614,7 @@ static struct snd_soc_dai_link tegra_rt5671_dai[NUM_DAI_LINKS] = {
+ 		.dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
+ 				SND_SOC_DAIFMT_CBS_CFS,
+ 		.params = &tegra_rt5671_spk_params,
++		.ops = &tegra_rt5671_spk_ops,
+ 		.ignore_pmdown_time = 1,
+ 	},
+ 
+@@ -717,6 +831,7 @@ static int tegra_rt5671_driver_probe(struct platform_device *pdev)
+ 
+ 	machine->pdata = pdata;
+ 	machine->pcard = card;
++	INIT_DELAYED_WORK(&machine->spk_work, tegra_rt5671_spk_work);
+ 
+ 	ret = tegra_asoc_utils_init(&machine->util_data, &pdev->dev, card);
+ 	if (ret)
