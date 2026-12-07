@@ -1,0 +1,16 @@
+# Forense de crashes: crash_dump necesita leer las bibliotecas del proceso
+# que vuelca para completar los backtraces del tombstone.
+#
+# Con el WebView (Chromium) el proceso mapea además ficheros .relro con tipo
+# propio (shared_relro_file, un data_file_type bajo /data).  upstream solo da
+# r_file_perms de shared_relro_file a webview_zygote y appdomain (private/
+# app.te:409-410), no a crash_dump, así que en enforcing el volcado se queda
+# sin los frames de libwebviewchromium*.relro:
+#
+#   avc: denied { read } for ... name="libwebviewchromium32.relro"
+#        scontext=u:r:crash_dump:s0 tcontext=u:object_r:shared_relro_file:s0
+#        tclass=file permissive=1
+#
+# (medido el 2026-12-07 durante el crash de org.lineageos.jelly).  La regla
+# es de solo lectura y no toca neverallows de crash_dump.
+allow crash_dump shared_relro_file:file r_file_perms;
