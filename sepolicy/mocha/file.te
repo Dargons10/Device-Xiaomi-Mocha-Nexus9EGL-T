@@ -34,3 +34,14 @@ type nv_camera_data_file, file_type, data_file_type;
 # gpu_freq_device: perilla /dev/gpu_freq_max (gvoting/gpu freq, la abre init).
 type tegradc_device, dev_type;
 type gpu_freq_device, dev_type;
+
+# Ronda F11 (ciclo 2 enforcing): tipos medidos en /cache/boot_log.txt del
+# boot colgado 2026-12-08 16:26 (512 denials).
+# /dev/tegra_avpchannel (canal AVP del procesador de audio/video de Tegra):
+# mediacodec lo abria sin etiqueta (caia en u:object_r:device). Se etiqueta
+# en file_contexts de esta ronda.
+type tegra_avp_device, dev_type;
+# Propiedades sys.esrd.* (diagnostico de audio NVIDIA ESRD): las fija
+# vendor_init desde init.tn8.rc; tipo dedicado para no abrir system_prop a
+# vendor_init. Ver property_contexts de esta ronda.
+type vendor_esrd_prop, property_type;

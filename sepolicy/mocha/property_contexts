@@ -1,0 +1,13 @@
+# Ronda F11 (ciclo 2 enforcing) — propiedades de depuracion NVIDIA ESRD
+# (diagnostico de audio). init.tn8.rc las fija vendor_init (sys.esrd.tsample,
+# sys.esrd.powermon_path, sys.esrd.powermon_channel, sys.esrd.nwindow,
+# sys.esrd.ntry, sys.esrd.needed_var, ...); sin entrada caian en system_prop
+# y el { set } se denyaba (avc medido en /cache/boot_log.txt 2026-12-08).
+# Tipo dedicado (vendor_esrd_prop en file.te) en vez de abrir system_prop a
+# vendor_init. Formato property_contexts A13 (parser: system/core/property_
+# service/libpropertyinfoserializer/property_info_file.cpp): prefijo literal
+# con los puntos SIN escapar + palabra clave 'prefix' + anotacion de tipo,
+# como en 'wrap. ... prefix string'. OJO: el fichero DEBE terminar en
+# newline; si no, el merge lo concatena con el siguiente fichero y el
+# parser lee la palabra clave del vecino como match operation.
+sys.esrd.		u:object_r:vendor_esrd_prop:s0 prefix string

@@ -99,3 +99,10 @@ allow hal_graphics_composer_default { hal_configstore_default vndservicemanager 
 # surfaceflinger: GLCache bajo /data (etiqueta heredada system_data_file)
 allow surfaceflinger system_data_file:dir { add_name create open read write search };
 allow surfaceflinger system_data_file:file { append create getattr lock open read write };
+# Ronda F11 (ciclo 2 enforcing) — medido en boot_log 2026-12-08 16:26:
+# el composer busca /data (configuracion de display bajo system_data_file)
+# y mediacodec abre el canal AVP (tegra_avp_device, etiquetado en
+# file_contexts de esta ronda; el denial era { read write } sobre
+# u:object_r:device porque el nodo no tenia etiqueta propia).
+allow hal_graphics_composer_default system_data_file:dir search;
+allow mediacodec tegra_avp_device:chr_file { open read write };

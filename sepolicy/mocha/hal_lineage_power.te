@@ -1,0 +1,19 @@
+# Ronda F11 (ciclo 2 enforcing) — hwservice vendor.lineage.power::ILineagePower.
+#
+# El Power HAL de mocha (hidl/power/Power.cpp, corriendo en hal_power_default)
+# registra IPower (android.hardware.power@1.0) e ILineagePower
+# (vendor.lineage.power@1.0, aportado por patches/hardware/lineage/interfaces).
+# ILineagePower no tenia tipo hwservice ni entrada de contexto: caia en
+# default_android_hwservice y el { add } se denyaba (avc medido en
+# /cache/boot_log.txt del boot colgado 2026-12-08 16:26, sid
+# u:r:hal_power_default:s0, tcontext u:object_r:default_android_hwservice).
+# El servicio trataba el fallo de registro como fatal ("Power Service is
+# shutting down", exit status 1) e init lo relanzaba en bucle (108 arranques);
+# system_server quedo bloqueado esperando un IPower estable y el arranque se
+# colgo en bootanimation.
+#
+# No se encontro ningun cliente de ILineagePower en el arbol (frameworks/base,
+# packages/apps, vendor/lineage), por lo que { add find } basta; si aparecen
+# clientes, su dominio necesitaria find sobre este tipo.
+type hal_lineage_power_hwservice, hwservice_manager_type;
+allow hal_power_default hal_lineage_power_hwservice:hwservice_manager { add find };

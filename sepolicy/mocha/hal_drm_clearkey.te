@@ -1,0 +1,14 @@
+# Ronda F11 (ciclo 2 enforcing) — dominio del HAL clearkey (HIDL).
+# Copiado de sepolicy/common/vendor/hal_drm_clearkey.te (NVIDIA 2018, el
+# directorio common/vendor NO se compila: ver BoardConfig.mk) porque el
+# binario android.hardware.drm@1.4-service.clearkey arrancaba con etiqueta
+# vendor_file y init lo rechazaba ("incorrect label or no domain transition"):
+# avc medido en /cache/boot_log.txt del boot colgado 2026-12-08 16:26.
+# La política compilada solo traía las variantes AIDL (hal_drm_clearkey_aidl);
+# este .te aporta el dominio HIDL que falta. Entradas de contexto en
+# file_contexts de esta ronda (@1.1/@1.3/@1.4 -> hal_drm_clearkey_exec).
+type hal_drm_clearkey, domain;
+hal_server_domain(hal_drm_clearkey, hal_drm)
+type hal_drm_clearkey_exec, file_type, exec_type, vendor_file_type;
+init_daemon_domain(hal_drm_clearkey)
+vndbinder_use(hal_drm_clearkey)

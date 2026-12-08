@@ -23,3 +23,12 @@
 # file_contexts_file es el tipo público que A12 ya usa para las dbs de file_contexts
 # (system/sepolicy/public/file.te:543; p.ej. /system/etc/selinux/plat_file_contexts).
 /file_contexts\.bin    u:object_r:file_contexts_file:s0
+/system/vendor/bin/hw/vendor.mocha.keymaster@4.1-service	u:object_r:hal_keymaster_default_exec:s0
+/system/vendor/bin/hw/android.hardware.light@2.0-service.mocha	u:object_r:hal_light_default_exec:s0
+/system/vendor/bin/hw/android.hardware.power@1.0-service.mocha	u:object_r:hal_power_default_exec:s0
+/system/vendor/bin/hw/android.hardware.vibrator@1.0-service.mocha	u:object_r:hal_vibrator_default_exec:s0
+/system/vendor/bin/hw/android.hardware.memtrack@1.0-service-nvidia	u:object_r:hal_memtrack_default_exec:s0
+/system/vendor/bin/hw/vendor.mocha.gatekeeper@1.0-service	u:object_r:hal_gatekeeper_default_exec:s0
+/system/vendor/bin/hw/vendor.lineage.touch@1.0-service.mocha	u:object_r:hal_lineage_touch_default_exec:s0
+/system/vendor/bin/hw/android.hardware.drm@1.3-service.widevine	u:object_r:hal_drm_widevine_exec:s0
+/system/vendor/bin/hw/android.hardware.drm@1.4-service.clearkey	u:object_r:hal_drm_clearkey_exec:s0

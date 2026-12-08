@@ -30,3 +30,18 @@ allow init self:netlink_route_socket { bind create getattr };
 allow init { servicemanager hwservicemanager }:binder { call transfer };
 allow init { system_server surfaceflinger }:binder call;
 allow { gatekeeperd keystore servicemanager surfaceflinger system_server } init:binder { call transfer };
+# Ronda F11 (ciclo 2 enforcing) — medido en boot_log 2026-12-08 16:26:
+# init pide cargar fs-binder (binderfs); si el kernel no lo tiene como modulo
+# la request falla inofensivamente, pero se silencia el denial.
+allow init kernel:system module_request;
+# vendor_init escribe el directorio raiz de un tmpfs (name="/" ino=1365;
+# punto de montaje o directorio de trabajo de scripts del vendor) y crea
+# directorios en el (tmp, usercalib: { create } medido en el boot enforcing
+# 2026-12-08 17:30, los 2 denials que quedaban).
+allow vendor_init tmpfs:dir { open read write add_name search create };
+# vendor_init fija sys.esrd.* (diagnostico de audio ESRD) — tipo dedicado
+# vendor_esrd_prop (file.te + property_contexts), no system_prop.
+allow vendor_init vendor_esrd_prop:property_service set;
+# ueventd lee el fichero proc "compatible" (dev=proc ino=4026535945; info DT
+# de Tegra expuesta via proc).
+allow ueventd proc:file { open read getattr };

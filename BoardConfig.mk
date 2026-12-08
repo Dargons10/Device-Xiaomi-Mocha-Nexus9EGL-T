@@ -152,7 +152,7 @@ EXTENDED_FONT_FOOTPRINT := true
 # la referencia no se devuelve y todo open de camara devuelve -EBUSY ('failed to map channel,
 # error: -16') -> 'initialize: -22' -> 'no se puede establecer conexion con la camara', y solo
 # lo limpiaba un reinicio.  El boton sysfs sigue disponible: /sys/kernel/mocha_k76b/enable.
-BOARD_KERNEL_CMDLINE := vpr_resize androidboot.selinux=permissive vmalloc=400M otg_wakelock.enabled=1 mocha_k76b=1
+BOARD_KERNEL_CMDLINE := vpr_resize vmalloc=400M otg_wakelock.enabled=1 mocha_k76b=1
 BOARD_KERNEL_BASE := 0x10000000
 BOARD_RAMDISK_OFFSET := 0x02000000
 BOARD_KERNEL_PAGESIZE := 2048
@@ -289,6 +289,14 @@ SELINUX_IGNORE_NEVERALLOWS := true
 # sepolicy/mocha. Este comentario toca el BoardConfig a proposito para que
 # kati re-parse y el $(wildcard) del directorio liste los ficheros nuevos
 # (trampa documentada arriba).
+# 2026-12-08: ronda F11 (ciclo 2 enforcing): ficheros nuevos en
+# sepolicy/mocha (hal_lineage_power.te, hwservice_contexts,
+# property_contexts) + reglas F11 en file/graphics/misc_hal/system_extra/
+# init_extra.te + 7 etiquetas de binarios HAL en root_file_contexts.
+# Mismo truco: tocar el BoardConfig para que kati re-parse el $(wildcard).
+# 2026-12-08 (tarde, ronda F11b): + hal_drm_clearkey.te y hal_drm_widevine.te
+# (dominios HIDL DRM; los binarios drm@1.3-widevine/drm@1.4-clearkey caian en
+# vendor_file y init los rechazaba bajo enforcing).
 BOARD_VENDOR_SEPOLICY_DIRS += \
     device/xiaomi/mocha/sepolicy/mocha \
     device/xiaomi/mocha/sepolicy/lineage-common \

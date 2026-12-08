@@ -126,3 +126,12 @@
 /dev/gpu_freq_max$					u:object_r:gpu_freq_device:s0
 
 
+# Ronda F11 — canal AVP del procesador de audio/video de Tegra (mediacodec).
+/dev/tegra_avpchannel				u:object_r:tegra_avp_device:s0
+# Ronda F11 — HALs DRM (HIDL): el widevine @1.3 y el clearkey @1.4 caian en
+# vendor_file (init los rechazaba bajo enforcing: "incorrect label or no
+# domain transition"). Dominios hal_drm_widevine/hal_drm_clearkey de esta
+# ronda (hal_drm_clearkey.te copiado del common/vendor dormante NVIDIA 2018;
+# hal_drm_widevine.te es su espejo).
+/vendor/bin/hw/android\.hardware\.drm@1\.3-service\.widevine		u:object_r:hal_drm_widevine_exec:s0
+/vendor/bin/hw/android\.hardware\.drm@1\.4-service\.clearkey		u:object_r:hal_drm_clearkey_exec:s0

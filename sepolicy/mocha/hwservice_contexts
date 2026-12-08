@@ -1,0 +1,5 @@
+# Ronda F11 (ciclo 2 enforcing) — contexto del hwservice vendor.lineage.power.
+# Sin esta entrada, vendor.lineage.power::ILineagePower caia en
+# default_android_hwservice y el { add } de hal_power_default se denyaba
+# (Power HAL en crash-loop, ver hal_lineage_power.te).
+vendor.lineage.power::ILineagePower			u:object_r:hal_lineage_power_hwservice:s0

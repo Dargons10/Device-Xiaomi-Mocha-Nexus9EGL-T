@@ -34,3 +34,7 @@ allow vendor_init { default_prop vold_prop }:property_service set;
 
 # system_server: prop de build del boot image (verificación de GSI/OTA)
 allow system_server build_bootimage_prop:file r_file_perms;
+# Ronda F11 (ciclo 2 enforcing) — BootAnimation busca /data (denial
+# { search } sobre system_data_file:dir name="data" ino=261660, raiz de la
+# particion data; boot_log 2026-12-08). Busca animacion/config personalizada.
+allow bootanim system_data_file:dir search;

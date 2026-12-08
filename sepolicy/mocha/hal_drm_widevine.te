@@ -1,0 +1,14 @@
+# Ronda F11 (ciclo 2 enforcing) — dominio del HAL Widevine (HIDL @1.3).
+# Espejo de hal_drm_clearkey.te (mismo patrón NVIDIA: hal_server_domain +
+# init_daemon_domain + vndbinder_use). El binario
+# android.hardware.drm@1.3-service.widevine (vendor/xiaomi/mocha/widevine,
+# commit 3d94172) arrancaba con etiqueta vendor_file y init lo rechazaba
+# ("incorrect label or no domain transition"):avc/log medido en el boot
+# enforcing 2026-12-08 17:30 (servicio vendor.drm-widevine-hal-1-3).
+# El CDM Widevine es software (L3); si al probarlo faltan permisos
+# (keystore2, /data/vendor/mediadrm, urandom...), se añaden reglas aquí.
+type hal_drm_widevine, domain;
+hal_server_domain(hal_drm_widevine, hal_drm)
+type hal_drm_widevine_exec, file_type, exec_type, vendor_file_type;
+init_daemon_domain(hal_drm_widevine)
+vndbinder_use(hal_drm_widevine)
