@@ -639,6 +639,32 @@ void apply_route( const struct hw_stream *stream, uint32_t devices )
     pthread_mutex_unlock(&cm->lock);
 }
 
+/*
+ * Re-apply the enable paths of the currently routed devices without
+ * changing the routing state. Used by the HAL when a stream resumes
+ * from standby: standby closes the PCM, which lets the codec DAPM tear
+ * down the device paths (e.g. the internal speaker loopback switch),
+ * but a plain PCM reopen never re-invokes apply_route() because the
+ * device set has not changed. Without this the resumed stream runs
+ * with the routed device paths powered down and the speaker stays
+ * silent until something else turns the switch back on.
+ */
+void reapply_route( const struct hw_stream *stream )
+{
+    struct stream *s = (struct stream *)stream;
+
+    if (!s) {
+        return;
+    }
+
+    pthread_mutex_lock(&s->cm->lock);
+    if (s->current_devices != 0) {
+        apply_paths_to_devices_l(s->cm, s->current_devices,
+                                 e_path_id_on, s->enable_path);
+    }
+    pthread_mutex_unlock(&s->cm->lock);
+}
+
 uint32_t get_routed_devices( const struct hw_stream *stream )
 {
     struct stream *s = (struct stream *)stream;

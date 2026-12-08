@@ -734,6 +734,12 @@ static int start_output_pcm(struct stream_out_pcm *out)
 
     out_pcm_fill_params( out, &config );
 
+    /* Standby closed the PCM and the codec DAPM tore down the routed
+     * device paths; re-apply them so the resumed stream reaches the
+     * device (e.g. re-arm the internal speaker loopback switch).
+     */
+    reapply_route(out->common.hw);
+
     ALOGV("-start_output_stream(%p)", out);
     return 0;
 }

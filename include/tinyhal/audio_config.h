@@ -129,6 +129,8 @@ uint32_t get_current_routes( const struct hw_stream *stream );
 /** Apply new device routing to a stream */
 void apply_route( const struct hw_stream *stream, uint32_t devices );
 
+void reapply_route( const struct hw_stream *stream );
+
 /** Get bitmask of devices currently connected to this stream */
 uint32_t get_routed_devices( const struct hw_stream *stream );
 
