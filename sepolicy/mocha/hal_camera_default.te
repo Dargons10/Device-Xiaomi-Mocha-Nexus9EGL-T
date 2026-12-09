@@ -27,6 +27,14 @@
 allow hal_camera_default sensorservice_service:service_manager find;
 allow hal_camera_default system_server:binder call;
 
+# Wake lock del blob: NvCameraHal3Core::AcquireWakeLock resuelve
+# android.system.suspend.ISystemSuspend/default (lo sirve
+# android.system.suspend@1.0-service, dominio system_suspend) para mantener el
+# sistema despierto durante la captura. Sin esto el open() del device muere con
+# 'Sensor Listener Failed to Initialize' + 'AcquireWakeLock error' +
+# 'Camera Open Failed' (medido 2026-12-09, denial find hal_system_suspend_service).
+allow hal_camera_default hal_system_suspend_service:service_manager find;
+
 # Legacy binder mode (ro.camera.legacy_system_binder=true): the provider
 # process opens /dev/binder instead of /dev/vndbinder, registers its HIDL
 # services on the framework servicemanager and (through libgui/libbinder
