@@ -1390,7 +1390,15 @@ static bool sweepSensorFdsEnabled() {
     const char* env = getenv("MOCHA_SWEEP_SENSOR_FDS");
     if (env && *env) return strtol(env, nullptr, 10) != 0;
     FILE* f = fopen("/data/local/tmp/mocha-sweep-sensor-fds", "r");
-    if (!f) return false;
+    /* Fix de raiz K-72 (2026-12-10): el barrido YA es seguro (restringido al sensor que se
+     * esta abriendo, ver closeLeakedSensorFds/preSweepSensorFor), pero vivia detras de un knob
+     * en /data/local/tmp (tmpfs) que se pierde en cada reboot.  En operacion normal el barrido
+     * quedaba OFF y un descriptor de sensor filtrado por una sesion abortada dejaba el nodo BUSY
+     * de forma permanente: el open del blob de 2015 fallaba con -EBUSY, cameraserver lo propagaba
+     * como -EINVAL (connectHelper:1946 'Illegal argument to HAL module') y la app moria en
+     * Camera2OneCameraOpenerImpl.open:118.  Ahora el barrido queda ENCENDIDO por defecto; el knob
+     * (escribir 0) o MOCHA_SWEEP_SENSOR_FDS=0 siguen permitiendo apagarlo para depurar. */
+    if (!f) return true;
     char buf[32] = {0};
     bool on = false;
     if (fgets(buf, sizeof(buf), f)) on = strtol(buf, nullptr, 10) != 0;
