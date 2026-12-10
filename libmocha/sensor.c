@@ -18,7 +18,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <string.h>
 #include <pthread.h>
+#include <unistd.h>
+#include <errno.h>
+#include <sys/types.h>
 #include <log/log.h>
 #include <hardware/power.h>
 #include <hardware/hardware.h>
@@ -47,6 +51,37 @@ extern void _ZN7android13SensorManagerC1ERKNS_8String16E(void *sensorMgr, void *
 //android::SensorManager::createEventQueue(const String8&, int32_t pid, const String16&)
 // (Android 11+ takes a third String16 opPackageName parameter)
 extern void _ZN7android13SensorManager16createEventQueueENS_7String8EiNS_8String16E(void **retVal, void *sensorMgr, void **str8P, int pid, void **str16P);
+
+//android::SensorEventQueue::SensorEventQueue(android::sp<android::ISensorEventConnection> const&)
+extern void _ZN7android16SensorEventQueueC1ERKNS_2spINS_22ISensorEventConnectionEEE(void *queue, const void **connection);
+
+/* Workaround (2026-12-09, opción 1): el blob camera.vendor.tegra.so solo llama a estos
+ * métodos NO virtuales de SensorEventQueue (verificado con readelf --dyn-syms del blob):
+ *   enableSensor(Sensor const*), disableSensor(Sensor const*), setEventRate(Sensor const*, long long),
+ *   getFd(), read(ASensorEvent*, unsigned).  Todos desreferencian mSensorEventConnection (offset +16,
+ *   verificado en el disasm de libsensor.so A13: ldr r4,[r0,#16]).  Si la conexión binder al
+ *   SensorService falla (BR_FAILED_REPLY 29201 en createSensorEventConnection, motivo aún sin
+ *   esclarecer), el shim de abajo devuelve una queue real CONEXIÓN-NULA y estos métodos crashearían.
+ *   Los interponemos aquí como no-ops: el blob creerá que el listener de orientación (EIS) está
+ *   activo; solo se pierde la estabilización por giroscopio, pero el open de la cámara ya no
+ *   aborta ni muere el provider en ~NvDeviceOrientation (disableSensor sobre queue NULL).
+ * El blob usa puntero crudo (no sp<>) para la queue: el único RefBase::incStrong UND del blob es
+ * de sus propias clases, luego onFirstRef (que desreferencia la conexión nula) nunca se dispara. */
+
+//status_t SensorEventQueue::enableSensor(Sensor const*) const
+int _ZNK7android16SensorEventQueue12enableSensorEPKNS_6SensorE(void *queue, const void *sensor);
+
+//status_t SensorEventQueue::disableSensor(Sensor const*) const
+int _ZNK7android16SensorEventQueue13disableSensorEPKNS_6SensorE(void *queue, const void *sensor);
+
+//status_t SensorEventQueue::setEventRate(Sensor const*, nsecs_t) const
+int _ZNK7android16SensorEventQueue12setEventRateEPKNS_6Sensorex(void *queue, const void *sensor, long long rate);
+
+//int SensorEventQueue::getFd() const
+int _ZNK7android16SensorEventQueue5getFdEv(void *queue);
+
+//ssize_t SensorEventQueue::read(ASensorEvent*, size_t)
+ssize_t _ZN7android16SensorEventQueue4readEP12ASensorEventj(void *queue, void *events, unsigned count);
 
 
 //data exports we must provide for camera library to be happy
@@ -148,6 +183,85 @@ void _ZN7android13SensorManager16createEventQueueEv(void **retVal, void *sensorM
     _ZN7android13SensorManager16createEventQueueENS_7String8EiNS_8String16E(retVal, sensorMgr, &string8, 0 /*NORMAL*/, &string16);
     _ZN7android7String8D1Ev(&string8);
     _ZN7android8String16D1Ev(&string16);
+
+    if (retVal && *retVal == NULL) {
+        /* [mocha workaround EIS-off] La conexión binder al SensorService falló (BR_FAILED_REPLY).
+         * Fabricamos una queue REAL (ctor exportado de libsensor.so) con conexión nula para que el
+         * blob no reciba NULL: sin esto, ~NvDeviceOrientation llama disableSensor(NULL) -> SIGSEGV
+         * y el provider de cámara muere en bucle. Los métodos peligrosos de la queue están
+         * interpuestos arriba como no-ops, así que la conexión nula nunca se desreferencia.
+         * Coste: el listener de orientación/EIS del blob queda inerte (sin eventos); la cámara
+         * abre, hace preview y captura igualmente. */
+        static int dummyFd = -1;
+        int fds[2];
+        void *queue = malloc(256);
+        if (queue == NULL) {
+            ALOGE("mocha-shim: createEventQueue fallback: malloc falló, devolviendo NULL (el provider crasheará)");
+            return;
+        }
+        memset(queue, 0, 256);
+        const void *nullConnection = NULL;
+        _ZN7android16SensorEventQueueC1ERKNS_2spINS_22ISensorEventConnectionEEE(queue, &nullConnection);
+        if (dummyFd == -1) {
+            /* fd depipe válido para getFd(): el looper del blob esperará sobre él sin recibir
+             * eventos nunca (el listener queda inerte). */
+            if (pipe(fds) == 0) {
+                dummyFd = fds[0];
+                close(fds[1]);
+            } else {
+                dummyFd = -1;
+            }
+        }
+        *retVal = queue;
+        ALOGE("mocha-shim: createEventQueue -> conexión SensorService falló; queue dummy %p (EIS desactivado, cámara sigue funcionando)", queue);
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * Interposiciones de SensorEventQueue (ver justificación arriba): no-ops seguros
+ * para que una queue de conexión-nula nunca toque mSensorEventConnection.
+ * NO virtuales -> la interposición vía LD_PRELOAD sí funciona (el blob las llama
+ * por PLT contra libsensor.so).
+ * --------------------------------------------------------------------------- */
+
+int _ZNK7android16SensorEventQueue12enableSensorEPKNS_6SensorE(void *queue, const void *sensor)
+{
+    (void)queue; (void)sensor;
+    return 0; /* NO_ERROR */
+}
+
+int _ZNK7android16SensorEventQueue13disableSensorEPKNS_6SensorE(void *queue, const void *sensor)
+{
+    (void)queue; (void)sensor;
+    return 0; /* NO_ERROR */
+}
+
+int _ZNK7android16SensorEventQueue12setEventRateEPKNS_6Sensorex(void *queue, const void *sensor, long long rate)
+{
+    (void)queue; (void)sensor; (void)rate;
+    return 0; /* NO_ERROR */
+}
+
+int _ZNK7android16SensorEventQueue5getFdEv(void *queue)
+{
+    static int dummyFd = -1;
+    int fds[2];
+    (void)queue;
+    if (dummyFd == -1) {
+        if (pipe(fds) == 0) {
+            dummyFd = fds[0];
+            close(fds[1]);
+        } else {
+            return -1;
+        }
+    }
+    return dummyFd;
+}
+
+ssize_t _ZN7android16SensorEventQueue4readEP12ASensorEventj(void *queue, void *events, unsigned count)
+{
+    (void)queue; (void)events;
+    return -(ssize_t)EAGAIN; /* sin eventos: el listener quedó inerte */
 }
 
 /*
