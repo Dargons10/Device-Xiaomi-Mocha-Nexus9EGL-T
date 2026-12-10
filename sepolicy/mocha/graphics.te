@@ -42,6 +42,21 @@ allow {
         appdomain
 } video_device:chr_file rw_file_perms;
 
+# FIX MLS (2026-12-10): la restricción mlsconstrain de chr_file { write ... } en
+# system/sepolicy/prebuilts/api/33.0/private/mls exige (l1 eq l2) o bien
+# t2 == mlstrustedobject. Las apps corren con categorías MLS (s0:c99,c256,...)
+# y video_device es s0 sin categorías -> mls_level_eq() del kernel compara sens
+# Y bitmap de categorías (security/selinux/ss/mls_types.h) -> falso -> el kernel
+# STRIPea el permiso write de avd->allowed AUNQUE la regla allow de arriba lo
+# conceda (context_struct_compute_av, services.c). Síntoma: "avc: denied { write }
+# untrusted_app -> video_device /dev/nvhost-vic" y preview de cámara negro
+# (NvDdkVicCreateSessionFailed). La rama (read getattr execute) usa (dom l1 l2)
+# y sí pasa (las cats de la app dominan al objeto), por eso solo se caía write.
+# Precedente en este árbol: sepolicy/common/vendor/file.te (coredump_file,
+# property_socket). El neverallow de app.te sobre video_device ya se ignora
+# (SELINUX_IGNORE_NEVERALLOWS := true; secilc compila con -N desactivado).
+typeattribute video_device mlstrustedobject;
+
 # JIT / execmem sobre buffers mapeados (RenderEngine y bootanimation)
 allow { bootanim surfaceflinger } self:process execmem;
 
