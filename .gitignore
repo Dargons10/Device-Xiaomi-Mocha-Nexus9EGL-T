@@ -1,3 +1,9 @@
 
 # Copias de seguridad que regenerate.sh guarda antes de reescribir un cumulativo.
 patches/**/.discard-*
+# Residuos .bak de parches cumulativos (fechas sueltas).
+*.bak-*
+# Scripts de diagnóstico (scratch): CDP de WebView y tests beacon. No se trackean;
+# son apoyos de depuración, no parte del árbol del dispositivo.
+tools/diagnostico/webview-cdp/
+tools/diagnostico/beacon/
