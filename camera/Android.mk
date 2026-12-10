@@ -28,11 +28,13 @@ LOCAL_SHARED_LIBRARIES := \
     libutils \
     libcutils \
     libcamera_metadata \
-    android.hardware.graphics.bufferqueue@1.0
+    android.hardware.graphics.bufferqueue@1.0 \
+    libvndksupport
 
 LOCAL_C_INCLUDES += \
     system/core/include \
     system/core/base/include \
+    system/core/libvndksupport/include \
     system/media/camera/include \
     frameworks/native/libs/nativebase/include \
     frameworks/native/libs/arect/include \

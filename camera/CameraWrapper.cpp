@@ -22,6 +22,7 @@
 #include <cutils/log.h>
 
 #include <dlfcn.h>
+#include <vndksupport/linker.h>
 #include <unistd.h>
 #include <string.h>
 #include <time.h>
@@ -1056,10 +1057,17 @@ static void loadGlobalShims()
         return;
     attempted = true;
 
+    /* FIX namespace cámara-0 (2026-12-08): el blob camera.vendor.tegra.so se carga
+     * vía android_load_sphal_library → namespace sphal/vendor (hardware.c load(): la
+     * path /vendor/lib/hw no casa con HAL_LIBRARY_PATH1=/system/lib/hw). Con dlopen()
+     * normal los shims quedaban en el namespace PRINCIPAL y el blob (sphal) no veía
+     * Singleton<SensorManager>::sLock → "cannot locate symbol" → 0 cámaras.
+     * android_load_sphal_library(..., RTLD_GLOBAL) los mete en el grupo global de
+     * sphal, que es contra lo que el blob resuelve sus símbolos indefinidos. */
     for (size_t i = 0; i < sizeof(shims) / sizeof(shims[0]); i++) {
-        void *h = dlopen(shims[i], RTLD_NOW | RTLD_GLOBAL);
+        void *h = android_load_sphal_library(shims[i], RTLD_NOW | RTLD_GLOBAL);
         if (h)
-            ALOGI("%s: shim %s en grupo GLOBAL", __FUNCTION__, shims[i]);
+            ALOGI("%s: shim %s en grupo GLOBAL (sphal)", __FUNCTION__, shims[i]);
         else
             ALOGE("%s: shim GLOBAL %s falló: %s", __FUNCTION__, shims[i], dlerror());
     }
