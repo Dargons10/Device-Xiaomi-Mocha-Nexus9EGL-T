@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <ios>
 #include <new>
+#include <signal.h>
 #include <stdexcept>
 
 /* =========================================================================
@@ -131,4 +132,27 @@ extern "C" void mocha_cpp_shim_keepalive(void)
     /* Referencia real a libc++.so: std::__1::ios_base::Init::Init() y su dtor. */
     static std::ios_base::Init io_init;
     (void)io_init;
+}
+
+/* =========================================================================
+ * MOCHA-A13 (2026-12-10): ignorar SIGPIPE en el provider de cámara.
+ *
+ * Los blobs NVIDIA (libnvmm_camera_v3 / NvOs) escriben a pipes/sockets cuyo lector
+ * se cierra durante el open de la cámara. SIGPIPE tiene acción por defecto
+ * "terminate", así que mata al provider: init reporta "received signal 13" y lo
+ * reinicia en bucle (pid 388 -> 2396 -> 2855, medido el 2026-12-10 a t=225s y
+ * t=426s, justo al abrir la cámara). En cada reinicio Cameraservice pierde el
+ * dispositivo y la app de cámara ve NAME_NOT_FOUND ("Unable to retrieve camera
+ * characteristics for unknown device 0: No such file or directory (-2)") y
+ * crashea -> sin preview.
+ *
+ * Un daemon HAL debe ignorar SIGPIPE: el write() devuelve EPIPE y el proceso
+ * continúa. Se hace en un constructor de este shim porque se carga por LD_PRELOAD
+ * (lo más temprano del proceso provider) y la disposición de señales es por
+ * proceso, por tanto cubre todos sus hilos (binder, LooperThread del blob, etc.).
+ * ========================================================================= */
+__attribute__((constructor))
+static void mocha_cpp_shim_ignore_sigpipe(void)
+{
+    signal(SIGPIPE, SIG_IGN);
 }
