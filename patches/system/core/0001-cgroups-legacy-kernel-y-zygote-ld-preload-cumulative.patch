@@ -34,10 +34,41 @@ index d19f5eef5..d3a8e1464 100644
              return ErrnoError() << "couldn't write " << pid_str << " to " << file;
          }
 diff --git a/libprocessgroup/processgroup.cpp b/libprocessgroup/processgroup.cpp
-index 267e62c67..13cf22e10 100644
+index 267e62c67..d7048e622 100644
 --- a/libprocessgroup/processgroup.cpp
 +++ b/libprocessgroup/processgroup.cpp
-@@ -558,8 +558,17 @@ int createProcessGroup(uid_t uid, int initialPid, bool memControl) {
+@@ -418,7 +418,29 @@ static int DoKillProcessGroupOnce(const char* cgroup, uid_t uid, int initialPid,
+ static int KillProcessGroup(uid_t uid, int initialPid, int signal, int retries,
+                             int* max_processes) {
+     std::string hierarchy_root_path;
+-    CgroupGetControllerPath(CGROUPV2_CONTROLLER_NAME, &hierarchy_root_path);
++    // mocha (A13): kernel 3.10 no tiene jerarquia cgroup v2 (los mounts v1 viven en
++    // /dev/cpuctl, /dev/memcg...).  CgroupGetControllerPath(CGROUPV2...) devuelve false
++    // y deja la ruta vacia; DoKillProcessGroupOnce() ve ENOENT y responde "proceso ya
++    // muerto" sin matar nada: todo stop/restart de servicio es un no-op silencioso y
++    // init se queda esperando un reap que nunca llega.  Medido 2026-12-08: 'restart
++    // cameraserver' en boot_completed deja el servicio clavado en "stopping" (el
++    // SIGKILL nunca se entrega: SigPnd=0 con el proceso vivo) y la camara muere con
++    // 0 dispositivos; igual con 'stop adbd'.  El init tradicional mataba con
++    // kill(-pid, sig) y los servicios de init son lideres de grupo (pgid == pid;
++    // medido: cameraserver pgrp=304), asi que el fallback restaura esa semantica
++    // cuando no hay jerarquia v2 (mismo patron que el fix de createProcessGroup abajo).
++    if (!CgroupGetControllerPath(CGROUPV2_CONTROLLER_NAME, &hierarchy_root_path)) {
++        if (initialPid > 0) {
++            kill(-initialPid, signal);
++            kill(initialPid, signal);
++        }
++        if (max_processes != nullptr) {
++            *max_processes = 0;
++        }
++        LOG(INFO) << "Killed process group pid " << initialPid << " signal " << signal
++                  << " (legacy cgroup v1 fallback)";
++        return 1;
++    }
+     const char* cgroup = hierarchy_root_path.c_str();
+ 
+     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+@@ -558,8 +580,17 @@ int createProcessGroup(uid_t uid, int initialPid, bool memControl) {
          }
      }
  
