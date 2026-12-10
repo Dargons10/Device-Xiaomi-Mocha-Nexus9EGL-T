@@ -55,6 +55,10 @@
 /dev/nvhost-ctrl-isp([0-9]|\.1)?   u:object_r:camera_device:s0
 /dev/nvhost-isp([0-9]|\.1)?        u:object_r:camera_device:s0
 /dev/tegra_camera_ctrl             u:object_r:camera_device:s0
+# Ronda F13 (BT enforcing): /dev/brcm_bt_drv — nodo de control del driver BT Broadcom.
+# Lo abre el HAL (hal_bluetooth_default); type bt_device en file.te + allow en
+# hal_bluetooth_extra.te. Sin esto caía a u:object_r:device:s0 y el HAL era denegado.
+/dev/brcm_bt_drv             u:object_r:bt_device:s0
 /dev/torch(\..*)?                  u:object_r:camera_device:s0
 
 # Codificador/decodificadores Tegra (los usará NVOMX cuando exponga codecs HW:
@@ -135,3 +139,9 @@
 # hal_drm_widevine.te es su espejo).
 /vendor/bin/hw/android\.hardware\.drm@1\.3-service\.widevine		u:object_r:hal_drm_widevine_exec:s0
 /vendor/bin/hw/android\.hardware\.drm@1\.4-service\.clearkey		u:object_r:hal_drm_clearkey_exec:s0
+# Ronda F12 — stack BT/comms: las etiquetas de los binarios (bt_loader.sh,
+# conn_init, brcm-uim-sysfs) se hornean vía root_file_contexts (canal
+# LOCAL_FILE_CONTEXTS del módulo initfiles). NO duplicarlas aquí: checkfc
+# rechaza "Multiple same specifications" y el build muere en file_contexts.bin
+# (medido 2026-12-08 18:05). dnsmasq ya viene etiquetado por AOSP
+# private/file_contexts:302; su transición init->dnsmasq vive en dns_masq.te.

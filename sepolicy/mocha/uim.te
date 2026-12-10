@@ -1,1 +1,25 @@
+# Ronda F12 (stack BT/comms) — dominio de uim (init.comms.rc:
+# service uim /vendor/bin/brcm-uim-sysfs, user root, group bluetooth
+# net_bt, class late_start, daemon persistente).
+# La política compilada NO traía dominio uim activo (solo uimode_service
+# de los prebuilts de compat): se declara aquí con el patrón mínimo
+# (init_daemon_domain + sysfs rw, que es lo que sugiere el nombre
+# brcm-uim-sysfs). El binario estaba en vendor_file sin transición:
+# "Could not start service 'uim'" medido en el boot enforcing
+# 2026-12-08 17:51. Iterar con denials en cuanto el chip BT cobre vida.
 type uim, domain;
+type uim_exec, exec_type, file_type, vendor_file_type;
+init_daemon_domain(uim)
+allow uim sysfs:file { open read write };
+#
+# Ronda F14 (BT) — denials medidos en el boot enforcing 2026-12-08 (comm="brcm-uim-sysfs",
+# scontext=u:r:uim:s0). UIM instala y MANTIENE el ldisc del transporte compartido BCM4350
+# sobre ttyTHS2 (la UART multiplexa HCI con FM/UIM). En Permissive todo esto pasaba de largo;
+# en Enforcing faltaba (denials medidos, ahora resueltos):
+#   { read write }   serial_device:chr_file (ttyTHS2)  x6  -> sin ldisc: st_register -22
+#   { net_admin }    capability 12                         x8  (SCO/BT)
+#   { dac_override } capability 1                          x5
+#   { read }         default_prop:file (tmpfs)             x20
+allow uim serial_device:chr_file rw_file_perms;
+allow uim self:capability { net_admin dac_override };
+get_prop(uim, default_prop)

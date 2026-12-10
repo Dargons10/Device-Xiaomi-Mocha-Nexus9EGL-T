@@ -32,8 +32,19 @@ allow hal_camera_default system_server:binder call;
 # android.system.suspend@1.0-service, dominio system_suspend) para mantener el
 # sistema despierto durante la captura. Sin esto el open() del device muere con
 # 'Sensor Listener Failed to Initialize' + 'AcquireWakeLock error' +
-# 'Camera Open Failed' (medido 2026-12-09, denial find hal_system_suspend_service).
-allow hal_camera_default hal_system_suspend_service:service_manager find;
+# 'Camera Open Failed' (medido 2026-12-09).
+#
+# El binder_call concreto es hacia el dominio system_suspend, pero ese TIPO es un
+# coredomain (system/sepolicy/private/system_suspend.te) y NO es referenciable desde
+# la politica vendor (checkpolicy: 'unknown type system_suspend'). El macro
+# wakelock_use() resuelve esto yendo al atributo publico system_suspend_server
+# (system/sepolicy/public/attributes:417), ademas de dar el find del hwservice y del
+# servicio AIDL, CAP_BLOCK_SUSPEND y /sys/power/wake_lock. Precedente vendor:
+#   device/xiaomi/mocha/sepolicy/common/vendor/charon.te:36  wakelock_use(charon)
+# Medido 2026-12-09: denial { call } hal_camera_default -> system_suspend tclass=binder
+# + 'associateClass: Expecting binder ... ISystemSuspend but descriptor is actually ""'
+# + SIGSEGV en ~NvCameraHal3Core cuando la llamada binder falla.
+wakelock_use(hal_camera_default)
 
 # Legacy binder mode (ro.camera.legacy_system_binder=true): the provider
 # process opens /dev/binder instead of /dev/vndbinder, registers its HIDL

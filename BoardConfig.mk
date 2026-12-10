@@ -297,6 +297,8 @@ SELINUX_IGNORE_NEVERALLOWS := true
 # 2026-12-08 (tarde, ronda F11b): + hal_drm_clearkey.te y hal_drm_widevine.te
 # (dominios HIDL DRM; los binarios drm@1.3-widevine/drm@1.4-clearkey caian en
 # vendor_file y init los rechazaba bajo enforcing).
+# 2026-12-08 (noche, ronda F12): + bt_loader.te, conn_wifi.te, uim.te,
+# dns_masq.te, hal_bluetooth_extra.te (stack BT/comms + dnsmasq vía init).
 BOARD_VENDOR_SEPOLICY_DIRS += \
     device/xiaomi/mocha/sepolicy/mocha \
     device/xiaomi/mocha/sepolicy/lineage-common \

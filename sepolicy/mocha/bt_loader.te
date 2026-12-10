@@ -1,0 +1,32 @@
+# Ronda F12 (stack BT/comms) — dominio de bt_loader (init.t124.rc:
+# service bt_loader /system/bin/bt_loader.sh, user root, oneshot).
+# Base: sepolicy/common/vendor/bt_loader.te (NVIDIA, NO compilado — ver
+# BoardConfig.mk) con correcciones:
+# - El script real (initfiles/bt_loader.sh) NO usa /proc ni factory ni
+#   DT-mac sysfs (eso era el genérico NVIDIA): genera MACs desde
+#   ro.serialno, las escribe en /data/mocha_{bt_,}macaddr.txt y set-ea
+#   ro.bt.bdaddr_path (exported_bluetooth_prop), ro.boot.btmacaddr
+#   (bluetooth_prop) y persist.service.bdroid.bdaddr (vendor_bdaddr_prop,
+#   declarado en esta ronda + property_contexts).
+# - Añade lectura de la partición BKB (block_device, clase blk_file;
+#   medido: /dev/block/mmcblk0p15 = block_device) y escritura de los
+#   ficheros MAC en la raíz de /data (system_data_root_file, medido con
+#   touch+ls -Z el 2026-12-08 17:58).
+# El binario estaba en system_file (initfiles lo instala en system/bin)
+# sin transición: "Could not start service 'bt_loader' ... incorrect label
+# or no domain transition" medido en el boot enforcing 2026-12-08 17:51.
+type bt_loader, domain;
+type bt_loader_exec, exec_type, file_type;
+init_daemon_domain(bt_loader)
+set_prop(bt_loader, vendor_bdaddr_prop)
+set_prop(bt_loader, exported_bluetooth_prop)
+set_prop(bt_loader, bluetooth_prop)
+allow bt_loader vendor_shell_exec:file rx_file_perms;
+not_full_treble(`allow bt_loader shell_exec:file rx_file_perms;')
+allow bt_loader vendor_toolbox_exec:file rx_file_perms;
+not_full_treble(`allow bt_loader toolbox_exec:file rx_file_perms;')
+allow bt_loader devpts:chr_file rw_file_perms;
+allow bt_loader block_device:blk_file r_file_perms;
+allow bt_loader system_data_root_file:dir { search add_name write };
+allow bt_loader system_data_root_file:file { create open write getattr };
+allow bt_loader system_data_file:dir search;

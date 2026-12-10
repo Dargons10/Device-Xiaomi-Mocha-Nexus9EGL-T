@@ -34,6 +34,11 @@ type nv_camera_data_file, file_type, data_file_type;
 # gpu_freq_device: perilla /dev/gpu_freq_max (gvoting/gpu freq, la abre init).
 type tegradc_device, dev_type;
 type gpu_freq_device, dev_type;
+# Ronda F13 (BT enforcing): /dev/brcm_bt_drv — nodo de control del driver BT
+# Broadcom (brcm_bt_drv), lo abre el HAL (hal_bluetooth_default) para comunicarse
+# con el chip. Quedaba en u:object_r:device:s0 (genérico, sin entry en file_contexts):
+# type dedicado + allow en hal_bluetooth_extra.te. Denial medido 2026-12-08 20:11.
+type bt_device, dev_type;
 
 # Ronda F11 (ciclo 2 enforcing): tipos medidos en /cache/boot_log.txt del
 # boot colgado 2026-12-08 16:26 (512 denials).
@@ -45,3 +50,6 @@ type tegra_avp_device, dev_type;
 # vendor_init desde init.tn8.rc; tipo dedicado para no abrir system_prop a
 # vendor_init. Ver property_contexts de esta ronda.
 type vendor_esrd_prop, property_type;
+# Ronda F12 — tipo de propiedad para persist.service.bdroid.bdaddr (MAC BT generada/leída
+# por bt_loader.sh y conn_init; ver property_contexts).
+type vendor_bdaddr_prop, property_type;

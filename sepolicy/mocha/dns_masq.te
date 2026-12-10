@@ -1,0 +1,11 @@
+# Ronda F12 (stack BT/comms) — dnsmasq arrancado por init.
+# AOSP asume que netd lanza dnsmasq (TetherController), por eso NO define
+# la transición init -> dnsmasq; el init.comms.rc de mocha lo lanza desde
+# init ("service dns_masq /system/bin/dnsmasq ...", user dhcp, oneshot) y
+# init lo rechazaba: "Could not start service 'dns_masq' ... no domain
+# transition from u:r:init:s0" medido en el boot enforcing 2026-12-08
+# 17:51 (la etiqueta dnsmasq_exec ya es correcta: AOSP
+# private/file_contexts:302). El dominio dnsmasq y sus reglas ya existen
+# en AOSP (public/dnsmasq.te: net_domain, capacidades, dhcp_data_file,
+# sockets netd); solo falta la transición desde init.
+init_daemon_domain(dnsmasq)

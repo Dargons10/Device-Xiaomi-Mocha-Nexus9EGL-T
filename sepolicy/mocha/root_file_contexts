@@ -32,3 +32,6 @@
 /system/vendor/bin/hw/vendor.lineage.touch@1.0-service.mocha	u:object_r:hal_lineage_touch_default_exec:s0
 /system/vendor/bin/hw/android.hardware.drm@1.3-service.widevine	u:object_r:hal_drm_widevine_exec:s0
 /system/vendor/bin/hw/android.hardware.drm@1.4-service.clearkey	u:object_r:hal_drm_clearkey_exec:s0
+/system/bin/bt_loader.sh	u:object_r:bt_loader_exec:s0
+/system/vendor/bin/conn_init	u:object_r:conn_wifi_exec:s0
+/system/vendor/bin/brcm-uim-sysfs	u:object_r:uim_exec:s0

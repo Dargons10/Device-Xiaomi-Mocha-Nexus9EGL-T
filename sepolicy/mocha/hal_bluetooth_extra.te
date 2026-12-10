@@ -1,0 +1,15 @@
+# Ronda F12 (stack BT/comms) — el HAL BT (hal_bluetooth_default, ya
+# etiquetado y corriendo: android.hardware.bluetooth@1.1-service) lee la
+# BD_ADDR de ro.bt.bdaddr_path -> /data/mocha_btmacaddr.txt. La raíz de
+# /data es system_data_root_file (medido con touch+ls -Z el
+# 2026-12-08 17:58), algo que AOSP no contempla (asume vendor_data o efs).
+# El resto (uart del chip, firmware, rfkill) se iterará con denials en
+# cuanto bt_loader/conn_wifi/uim arranchen y el chip cobre vida.
+allow hal_bluetooth_default system_data_root_file:dir search;
+allow hal_bluetooth_default system_data_root_file:file r_file_perms;
+# Ronda F13: el HAL abre /dev/brcm_bt_drv (nodo de control del driver BT Broadcom) para
+# comunicarse con el chip. La UART del chip (serial_device, /dev/ttyTHS2) ya tiene allow
+# (rw_file_perms). Este era el denial que faltaba para que el BT cobrara vida (medido
+# 2026-12-08 20:11): avc denied { read write } comm="bluetooth@1.1-s" name="brcm_bt_drv"
+# tcontext=u:object_r:device:s0 (el nodo caía al label genérico 'device').
+allow hal_bluetooth_default bt_device:chr_file rw_file_perms;

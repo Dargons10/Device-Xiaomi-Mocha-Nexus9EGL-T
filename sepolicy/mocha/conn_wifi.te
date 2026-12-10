@@ -1,0 +1,26 @@
+# Ronda F12 (stack BT/comms) — dominio de conn_wifi (init.t124.rc:
+# service conn_wifi /system/vendor/bin/conn_init -op, user root, oneshot;
+# carga MACs wifi/bt reales desde la partición BKB).
+# Base: sepolicy/common/vendor/conn_wifi.te (NVIDIA, NO compilado) + lo que
+# mide el fuente device/xiaomi/mocha/conn_init/conn_init.c:
+# - Lee /dev/block/platform/{sdhci-tegra.3,700b0600.sdhci}/by-name/BKB
+#   (block_device:blk_file; tags "XIAOMIBT!"/"XIAOMIWF!").
+# - Escribe /data/mocha_macaddr.txt y /data/mocha_btmacaddr.txt
+#   (system_data_root_file, medido).
+# - property_set de ro.bt.bdaddr_path / persist.service.bdroid.bdaddr /
+#   ro.boot.btmacaddr (los 3 tipos de bt_loader.te).
+# El binario estaba en vendor_file sin transición: "Could not start service
+# 'conn_wifi'" medido en el boot enforcing 2026-12-08 17:51.
+type conn_wifi, domain;
+type conn_wifi_exec, exec_type, file_type, vendor_file_type;
+init_daemon_domain(conn_wifi)
+allow conn_wifi init:unix_stream_socket connectto;
+allow conn_wifi kernel:system module_request;
+allow conn_wifi property_socket:sock_file write;
+allow conn_wifi sysfs:file { open read write };
+set_prop(conn_wifi, vendor_bdaddr_prop)
+set_prop(conn_wifi, exported_bluetooth_prop)
+set_prop(conn_wifi, bluetooth_prop)
+allow conn_wifi block_device:blk_file r_file_perms;
+allow conn_wifi system_data_root_file:dir { search add_name write };
+allow conn_wifi system_data_root_file:file { create open write getattr };

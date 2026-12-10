@@ -11,3 +11,6 @@
 # newline; si no, el merge lo concatena con el siguiente fichero y el
 # parser lee la palabra clave del vecino como match operation.
 sys.esrd.		u:object_r:vendor_esrd_prop:s0 prefix string
+# Ronda F12 — propiedad MAC BT que setean bt_loader.sh/conn_init (persist.service.bdroid.bdaddr
+# no tiene entrada AOSP; vendor_bdaddr_prop se declara en file.te).
+persist.service.bdroid.bdaddr		u:object_r:vendor_bdaddr_prop:s0 exact string
