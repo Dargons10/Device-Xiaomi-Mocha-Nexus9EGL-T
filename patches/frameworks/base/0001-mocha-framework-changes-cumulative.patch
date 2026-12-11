@@ -1,3 +1,24 @@
+diff --git a/core/java/android/os/Build.java b/core/java/android/os/Build.java
+index 0b956f8bf9e0..9df7ded3e5e6 100755
+--- a/core/java/android/os/Build.java
++++ b/core/java/android/os/Build.java
+@@ -1249,7 +1249,15 @@ public class Build {
+      */
+     public static boolean isBuildConsistent() {
+         // Don't care on eng builds.  Incremental build may trigger false negative.
+-        if (IS_ENG) return true;
++        // userdebug carries the same caveat: partial/incremental rebuilds stamp each
++        // partition image with its own build timestamp, so on a dev device the system
++        // and vendor fingerprint incrementals legitimately drift apart (mocha: system
++        // rebuilt days after vendor/boot) even though nothing is actually wrong.
++        // Flagging that as inconsistent is the very false negative the eng skip guards
++        // against, so relax the strict comparison on userdebug as well. The only
++        // consumer of isBuildConsistent() is the "Sistema Android" error dialog shown
++        // by ActivityTaskManagerService.showSystemReadyErrorDialogsIfNeeded().
++        if (IS_ENG || IS_USERDEBUG) return true;
+ 
+         if (IS_TREBLE_ENABLED) {
+             // If we can run this code, the device should already pass AVB.
 diff --git a/core/jni/com_android_internal_os_KernelSingleProcessCpuThreadReader.cpp b/core/jni/com_android_internal_os_KernelSingleProcessCpuThreadReader.cpp
 index dfae68429f6d..fcad56eca1b3 100644
 --- a/core/jni/com_android_internal_os_KernelSingleProcessCpuThreadReader.cpp

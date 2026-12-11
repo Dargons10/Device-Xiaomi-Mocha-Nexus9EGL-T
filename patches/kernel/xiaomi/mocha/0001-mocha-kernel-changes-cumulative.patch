@@ -462,6 +462,72 @@ index 89ed8be52d1..48ae6a1d956 100644
  	udc->edev = kzalloc(sizeof(struct extcon_dev), GFP_KERNEL);
  	if (!udc->edev) {
  		dev_err(&pdev->dev, "failed to allocate memory for extcon\n");
+diff --git a/drivers/video/tegra/host/bus_client.c b/drivers/video/tegra/host/bus_client.c
+index e3b9932a6f1..15376787343 100644
+--- a/drivers/video/tegra/host/bus_client.c
++++ b/drivers/video/tegra/host/bus_client.c
+@@ -1089,6 +1089,61 @@ static long nvhost_channelctl(struct file *filp,
+ 				args->timeout, args->fence);
+ 		break;
+ 	}
++	case NVHOST_IOCTL_CHANNEL_SUBMIT_LEGACY:
++	{
++		/*
++		 * The vendor camera blobs submit with the stock 3.10 120-byte
++		 * layout through a raw syscall, so the command number never
++		 * reaches the userspace nvhost_submit_shim translator and lands
++		 * here as -ENOTTY. Convert it to the 128-byte struct in place.
++		 * The blob's stock 2015 ABI sends flags == 0 (its struct has no
++		 * way to ask for a fence), so we must TURN ON
++		 * NVHOST_SUBMIT_FLAG_SYNC_FENCE_FD right here, exactly like the
++		 * userspace nvhost_submit_shim does in its default 'handoff'
++		 * mode (translated.flags = legacy->flags | (1u<<kFlagSyncFenceFd)).
++		 * Merely copying args120->flags leaves the bit clear, so
++		 * nvhost_ioctl_channel_submit() skips nvhost_sync_create_fence_fd()
++		 * and stores a raw syncpoint number (or plain 0) in 'fence'; the
++		 * HAL wraps it in android::Fence, the blob cannot wait on it
++		 * ("Waiting on the syncpt semaphore failed 0x2" = ENOENT, not a
++		 * sync object) and every capture request stalls for its full
++		 * timeout until the CameraServiceWatchdog aborts cameraserver.
++		 */
++		struct nvhost_submit_args_legacy *args120 = (void *)buf;
++		struct nvhost_submit_args args;
++
++		BUILD_BUG_ON(sizeof(struct nvhost_submit_args_legacy) != 120);
++		BUILD_BUG_ON(NVHOST_IOCTL_CHANNEL_SUBMIT_LEGACY != 0xc078481a);
++
++		memset(&args, 0, sizeof(args));
++		args.submit_version   = args120->submit_version;
++		args.num_syncpt_incrs = args120->num_syncpt_incrs;
++		args.num_cmdbufs      = args120->num_cmdbufs;
++		args.num_relocs       = args120->num_relocs;
++		args.num_waitchks     = args120->num_waitchks;
++		args.timeout          = args120->timeout;
++		args.flags            = args120->flags | BIT(NVHOST_SUBMIT_FLAG_SYNC_FENCE_FD);
++		args.syncpt_incrs     = args120->syncpt_incrs;
++		args.cmdbuf_exts      = args120->cmdbuf_exts;
++		args.cmdbufs          = args120->cmdbufs;
++		args.relocs           = args120->relocs;
++		args.reloc_shifts     = args120->reloc_shifts;
++		args.waitchks         = args120->waitchks;
++		args.waitbases        = args120->waitbases;
++		args.class_ids        = args120->class_ids;
++		args.fences           = args120->fences;
++
++		err = nvhost_ioctl_channel_submit(priv, &args);
++		args120->fence = args.fence;
++		if (err)
++			nvhost_diag(NVHOST_DIAG_SUBMIT_ERR, err,
++				"submit120 %s err=%d ver=%u syncpt_incrs=%u cmdbufs=%u relocs=%u waitchks=%u timeout=%u fence=%u\n",
++				dev_name(dev), err, args120->submit_version,
++				args120->num_syncpt_incrs, args120->num_cmdbufs,
++				args120->num_relocs, args120->num_waitchks,
++				args120->timeout, args120->fence);
++		break;
++	}
+ 	case NVHOST_IOCTL_CHANNEL_SET_ERROR_NOTIFIER:
+ 		err = nvhost_init_error_notifier(priv->ch,
+ 			(struct nvhost_set_error_notifier *)buf);
 diff --git a/drivers/video/tegra/host/host1x/host1x_cdma.c b/drivers/video/tegra/host/host1x/host1x_cdma.c
 index 78fc78cbed5..b6a6ef93e5e 100644
 --- a/drivers/video/tegra/host/host1x/host1x_cdma.c
@@ -1238,6 +1304,63 @@ index f9b48f9da50..e04c0ee99ba 100644
  
  extern __printf(3, 4)
  void warn_alloc_failed(gfp_t gfp_mask, int order, const char *fmt, ...);
+diff --git a/include/linux/nvhost_ioctl.h b/include/linux/nvhost_ioctl.h
+index 7ee5f89c496..93445db9b05 100644
+--- a/include/linux/nvhost_ioctl.h
++++ b/include/linux/nvhost_ioctl.h
+@@ -316,6 +316,39 @@ struct nvhost_submit_args {
+ 	__u64 fences;
+ };
+ 
++/*
++ * Legacy 120-byte submit ABI (stock NVIDIA 3.10 kernel). The vendor camera
++ * blobs (libnvrm / libnvos) were built against this layout and issue
++ * _IOWR('H', 26, <120-byte struct>) == 0xc078481a through a raw
++ * syscall(__NR_ioctl), which bypasses any userspace LD_PRELOAD interposer.
++ * Our NVHOST_IOCTL_CHANNEL_SUBMIT uses the 128-byte layout above, so the
++ * 120-byte command number does not match it and falls through to -ENOTTY.
++ * bus_client.c translates this variant into the 128-byte struct, preserving
++ * 'flags' (NVHOST_SUBMIT_FLAG_SYNC_FENCE_FD) so the caller gets a real fence
++ * fd back instead of a raw syncpoint.
++ */
++struct nvhost_submit_args_legacy {
++	__u32 submit_version;
++	__u32 num_syncpt_incrs;
++	__u32 num_cmdbufs;
++	__u32 num_relocs;
++	__u32 num_waitchks;
++	__u32 timeout;
++	__u32 syncpt_incrs;	/* 32-bit pointer to struct nvhost_syncpt_incr[] */
++	__u32 fence;		/* Return value */
++	__u64 cmdbuf_exts;
++	__u32 flags;
++	__u32 reserved;
++	__u64 pad[2];
++	__u64 cmdbufs;
++	__u64 relocs;
++	__u64 reloc_shifts;
++	__u64 waitchks;
++	__u64 waitbases;
++	__u64 class_ids;
++	__u64 fences;
++};
++
+ struct nvhost_set_ctxswitch_args {
+ 	__u32 num_cmdbufs_save;
+ 	__u32 num_save_incrs;
+@@ -376,6 +409,12 @@ struct nvhost_set_ctxswitch_args {
+ /* ioctls added for 64bit compatibility */
+ #define NVHOST_IOCTL_CHANNEL_SUBMIT	\
+ 	_IOWR(NVHOST_IOCTL_MAGIC, 26, struct nvhost_submit_args)
++/* Legacy 120-byte submit variant emitted by the vendor camera blobs via raw
++ * syscall (bypasses the userspace nvhost_submit_shim translator); same nr 26
++ * but sizeof == 120, so the command number is 0xc078481a instead of
++ * 0xc080481a. Translated into the 128-byte struct in bus_client.c. */
++#define NVHOST_IOCTL_CHANNEL_SUBMIT_LEGACY	\
++	_IOWR(NVHOST_IOCTL_MAGIC, 26, struct nvhost_submit_args_legacy)
+ #define	NVHOST_IOCTL_CHANNEL_MODULE_REGRDWR	\
+ 	_IOWR(NVHOST_IOCTL_MAGIC, 27, struct nvhost_ctrl_module_regrdwr_args)
+ 
 diff --git a/mm/page_alloc.c b/mm/page_alloc.c
 index 09260373b34..7da0cff347e 100644
 --- a/mm/page_alloc.c
