@@ -91,3 +91,20 @@ get_prop(hal_camera_default, camera_config_prop)
 #
 allow hal_camera_default video_device:chr_file { open read write ioctl getattr };
 allow cameraserver video_device:chr_file { open read write ioctl getattr };
+
+#
+# Canal AVP (/dev/tegra_avpchannel) para codificar el JPEG de la captura.  Medido el
+# 12-12-2026 al disparar la foto: el blob NVIDIA codifica con NvCameraHal3JpegProcessor
+# (thread JpegWorkThread, dominio hal_camera_default) abriendo el canal AVP del
+# procesador de video de Tegra.  El encoder no solo abre y lee/escribe el canal, ademas le
+# manda un ioctl (ioctlcmd 0x6e60).  Medido por partes: con solo { open read write } el
+# denial paso a ser { ioctl } y el JPEG siguio sin codificar.  Sin la regla completa,
+# enforcing los niega -> doJpegEncoding falla (error 0x6) -> 'processJpegFrame: error in
+# encoding jpeg' -> 'threadLoop: jpeg encoding fail' y el stream BLOB de la foto
+# (3280x2460, format 0x21) se entrega SIN cabecera JPEG.  La app lo recibe como
+# 'Not a valid jpeg image' + 'JPEG no decodificable (16137600 bytes)' y no guarda la
+# foto.  El preview usa otro stream y no pasa por el canal AVP, por eso funciona.
+# mediacodec (graphics.te:123) ya tenia open+read+write; al dominio de camara hace falta
+# ademas ioctl.
+#
+allow hal_camera_default tegra_avp_device:chr_file { open read write ioctl };
