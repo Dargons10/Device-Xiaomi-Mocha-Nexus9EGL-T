@@ -108,3 +108,18 @@ allow cameraserver video_device:chr_file { open read write ioctl getattr };
 # ademas ioctl.
 #
 allow hal_camera_default tegra_avp_device:chr_file { open read write ioctl };
+
+#
+# Knobs de depuracion del shim en /data/local/tmp (etiqueta shell_data_file).
+# nvhost_submit_shim.cpp y Camera3Wrapper.cpp leen ficheros opcionales de ajuste:
+# mocha-syncfd-mode, mocha-wedge-reps, mocha-wedge-errors, mocha-argsnap,
+# mocha-nvmap-noop, mocha-heal-restarts, mocha-init-budget-ms, mocha-frameN.bin y
+# mocha-hal30.log.  El provider de camara vive en hal_camera_default y, sin regla,
+# enforcing le niega el 'search' del directorio tmp -> denial en cada arranque de
+# camara (medido el 12-12-2026, ~18/sesion).  Los knobs son opcionales: si el
+# fichero no existe el shim cae a valores por defecto, asi que solo hacen falta
+# 'search' del directorio y lectura del fichero.  Se asume conscientemente en
+# userdebug (/data/local/tmp es escribible por adb/shell); no es politica de user.
+#
+allow hal_camera_default shell_data_file:dir search;
+allow hal_camera_default shell_data_file:file { open read getattr };
